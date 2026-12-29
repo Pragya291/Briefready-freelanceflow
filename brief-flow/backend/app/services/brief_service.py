@@ -8,21 +8,27 @@ from pathlib import Path
 import tempfile
 import threading
 from typing import Any, Protocol
-from uuid import uuid4
+from uuid import UUID, uuid4
+
+from pydantic import ValidationError
 
 from app.core.config import POLICY
-from app.core.errors import NotFound, ValidationFailed
+from app.core.errors import DomainError, NotFound, ValidationFailed
 from app.schemas.brief import (
     Brief,
     BriefSaveRequest,
     BriefUpdateRequest,
+    CreatedProjectFromBriefResponse,
     PreparedProjectPayload,
+    ProjectCreationRequest,
     ProjectPreparationRequest,
     ProjectTaskDraft,
     SavedBrief,
     StructuredBrief,
 )
+from app.schemas.resources import ClientCreate, ProjectCreate, TaskCreate
 from app.services.ai_service import AIService
+from app.services.workspace import Workspace
 
 
 def validate_brief(payload: dict) -> Brief:
@@ -40,6 +46,16 @@ def confirmed_deliverables(brief: Brief) -> list[dict]:
 
 class BriefStorageError(Exception):
     """Raised when saving, reading, or updating a brief fails."""
+
+
+class ProjectIntegrationError(Exception):
+    """Raised when creating a project or tasks in FreelanceFlow fails."""
+
+    status_code: int = 502
+
+    def __init__(self, message: str, *, status_code: int = 502) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class BriefStore(Protocol):
@@ -180,6 +196,38 @@ def _build_project_description(brief: SavedBrief) -> str:
     return "\n\n".join(parts)
 
 
+def _format_freelanceflow_description(
+    prepared: PreparedProjectPayload,
+    override_description: str | None = None,
+) -> str:
+    """Format prepared brief details within FreelanceFlow's 8000-char description limit."""
+    if override_description is not None:
+        return override_description[:8000]
+
+    parts = [f"Source Brief ID: {prepared.source_brief_id}", prepared.description]
+    if prepared.requirements:
+        req_lines = "\n".join(f"- {item}" for item in prepared.requirements)
+        parts.append(f"Confirmed Requirements:\n{req_lines}")
+    if prepared.deliverables:
+        deliv_lines = "\n".join(f"- {item}" for item in prepared.deliverables)
+        parts.append(f"Deliverables:\n{deliv_lines}")
+    if prepared.client_questions:
+        q_lines = "\n".join(f"- {item}" for item in prepared.client_questions)
+        parts.append(f"Client Questions:\n{q_lines}")
+
+    combined = "\n\n".join(parts)
+    if len(combined) > 8000:
+        return combined[:7997] + "..."
+    return combined
+
+
+def _parse_uuid(raw_value: str, *, field_name: str) -> UUID:
+    try:
+        return UUID(str(raw_value).strip())
+    except (ValueError, TypeError) as exc:
+        raise ValidationFailed(f"{field_name} must be a valid UUID.") from exc
+
+
 class BriefService:
     """Coordinates BriefReady AI analysis, brief persistence, and project handoff."""
 
@@ -308,3 +356,169 @@ class BriefService:
         """Prepare an approved brief and forward it through the ProjectCreationClient interface."""
         prepared = self.prepare_project_from_brief(brief_id, options)
         return await self.project_client.create_project_from_brief(prepared)
+
+    def _resolve_client_id(
+        self,
+        workspace: Workspace,
+        brief: SavedBrief,
+        opts: ProjectCreationRequest,
+    ) -> UUID:
+        """Resolve an owned FreelanceFlow client UUID from explicit ID, brief reference, or client name."""
+        if opts.client_id is not None:
+            workspace.get_client(opts.client_id)
+            return opts.client_id
+
+        client_name: str | None = None
+        if opts.client:
+            try:
+                candidate_uuid = UUID(opts.client)
+            except (ValueError, TypeError):
+                client_name = opts.client
+            else:
+                workspace.get_client(candidate_uuid)
+                return candidate_uuid
+        elif opts.client_name:
+            client_name = opts.client_name
+        elif brief.client_id:
+            candidate_uuid = _parse_uuid(brief.client_id, field_name="client_id")
+            workspace.get_client(candidate_uuid)
+            return candidate_uuid
+        elif brief.client_name:
+            client_name = brief.client_name
+
+        if not client_name or not client_name.strip():
+            raise ValidationFailed(
+                "Missing required client information: provide client_id or client_name."
+            )
+
+        clean_name = client_name.strip()
+        target_key = clean_name.casefold()
+        offset = 0
+        while True:
+            batch = workspace.list_clients(limit=POLICY.max_page_size, offset=offset)
+            for existing in batch:
+                existing_name = str(existing.get("name") or "").strip()
+                if existing_name.casefold() == target_key:
+                    return _parse_uuid(str(existing.get("id", "")), field_name="client_id")
+            if len(batch) < POLICY.max_page_size:
+                break
+            offset += POLICY.max_page_size
+
+        created_client = workspace.create_client(ClientCreate(name=clean_name))
+        return _parse_uuid(str(created_client.get("id", "")), field_name="client_id")
+
+    def create_project_in_freelanceflow(
+        self,
+        brief_id: str,
+        workspace: Workspace,
+        options: ProjectCreationRequest | None = None,
+    ) -> CreatedProjectFromBriefResponse:
+        """Create a FreelanceFlow project and tasks from an approved BriefReady brief."""
+        brief = self.get_brief(brief_id)
+        if brief.status != "approved":
+            raise ValidationFailed("Only an approved brief can be used to create a project.")
+
+        opts = options or ProjectCreationRequest()
+        prep_request = ProjectPreparationRequest(
+            project_name=opts.project_name,
+            client=opts.client or opts.client_name,
+            status=opts.status,
+        )
+        prepared = self.prepare_project_from_brief(brief_id, prep_request)
+
+        project_name = (prepared.project_name or "").strip()
+        if not project_name:
+            raise ValidationFailed("Missing required project name.")
+
+        try:
+            resolved_client_id = self._resolve_client_id(workspace, brief, opts)
+        except DomainError:
+            raise
+        except ValidationError as exc:
+            raise ValidationFailed("Invalid client data.") from exc
+        except Exception as exc:
+            raise ProjectIntegrationError(
+                "Unable to resolve client in FreelanceFlow.",
+                status_code=502,
+            ) from exc
+
+        try:
+            project_payload = ProjectCreate(
+                client_id=resolved_client_id,
+                name=project_name[:150],
+                description=_format_freelanceflow_description(prepared, opts.description),
+                status=prepared.status,
+                budget=opts.budget,
+                hourly_rate=opts.hourly_rate,
+                start_date=opts.start_date,
+                deadline=opts.deadline,
+                shared_with_client=opts.shared_with_client,
+            )
+        except ValidationError as exc:
+            raise ValidationFailed("Invalid project data.") from exc
+
+        try:
+            created_project = workspace.create_project(project_payload)
+            if not isinstance(created_project, dict) or not created_project.get("id"):
+                raise ProjectIntegrationError(
+                    "FreelanceFlow did not return a created project ID.",
+                    status_code=502,
+                )
+            project_id = UUID(str(created_project["id"]))
+        except (DomainError, ProjectIntegrationError):
+            raise
+        except Exception as exc:
+            raise ProjectIntegrationError(
+                "Failed to create project in FreelanceFlow.",
+                status_code=502,
+            ) from exc
+
+        created_tasks: list[dict[str, Any]] = []
+        try:
+            for task_draft in prepared.tasks:
+                task_payload = TaskCreate(
+                    project_id=project_id,
+                    title=task_draft.title.strip()[:500],
+                    description=task_draft.description,
+                    status=task_draft.status,
+                    priority=task_draft.priority,
+                    client_visible=False,
+                )
+                created_task = workspace.create_task(task_payload)
+                if not isinstance(created_task, dict):
+                    raise ProjectIntegrationError(
+                        "FreelanceFlow returned an invalid task record.",
+                        status_code=502,
+                    )
+                created_tasks.append(created_task)
+        except Exception as exc:
+            try:
+                workspace.delete_project(project_id, confirm=True)
+            except Exception:
+                pass
+            if isinstance(exc, DomainError):
+                raise
+            if isinstance(exc, ValidationError):
+                raise ValidationFailed("Invalid task data generated from brief.") from exc
+            raise ProjectIntegrationError(
+                "Failed to create project tasks in FreelanceFlow; project creation was rolled back.",
+                status_code=502,
+            ) from exc
+
+        try:
+            updated_brief = self.update_brief(brief.id, BriefUpdateRequest(status="converted"))
+        except Exception:
+            try:
+                workspace.delete_project(project_id, confirm=True)
+            except Exception:
+                pass
+            raise
+
+        return CreatedProjectFromBriefResponse(
+            source_brief_id=updated_brief.source_brief_id,
+            brief_status=updated_brief.status,
+            project=created_project,
+            tasks=created_tasks,
+            tasks_created=len(created_tasks),
+            prepared_payload=prepared,
+        )

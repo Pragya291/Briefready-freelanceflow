@@ -73,7 +73,10 @@ class AnalysisInput(BaseModel):
 
 # --- BriefReady API & Integration Schemas ---
 
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any
+from uuid import UUID
 from pydantic import ConfigDict, field_validator
 from app.core.config import POLICY
 
@@ -247,3 +250,50 @@ class PreparedProjectPayload(BaseModel):
     client_questions: list[str]
     source_brief_id: str
     status: ProjectStatus = "ON_HOLD"
+
+
+class ProjectCreationRequest(BaseModel):
+    """Optional overrides and FreelanceFlow parameters for creating a project from an approved brief."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    project_name: str | None = Field(default=None, min_length=1, max_length=150)
+    client_id: UUID | None = None
+    client_name: str | None = Field(default=None, min_length=1, max_length=150)
+    client: str | None = Field(default=None, min_length=1, max_length=150)
+    description: str | None = Field(default=None, max_length=8000)
+    status: ProjectStatus = "ON_HOLD"
+    budget: Decimal = Field(
+        default=Decimal("0.00"),
+        ge=0,
+        le=Decimal("9999999999.99"),
+        max_digits=12,
+        decimal_places=2,
+    )
+    hourly_rate: Decimal | None = Field(
+        default=None,
+        ge=0,
+        le=Decimal("9999999999.99"),
+        max_digits=12,
+        decimal_places=2,
+    )
+    start_date: date | None = None
+    deadline: date | None = None
+    shared_with_client: bool = False
+
+    @model_validator(mode="after")
+    def validate_dates(self) -> "ProjectCreationRequest":
+        if self.start_date and self.deadline and self.deadline < self.start_date:
+            raise ValueError("Deadline is before start date.")
+        return self
+
+
+class CreatedProjectFromBriefResponse(BaseModel):
+    """Response returned after creating a FreelanceFlow project and tasks from an approved brief."""
+
+    source_brief_id: str
+    brief_status: BriefStatus
+    project: dict[str, Any]
+    tasks: list[dict[str, Any]]
+    tasks_created: int
+    prepared_payload: PreparedProjectPayload
