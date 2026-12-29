@@ -1,32 +1,80 @@
-@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap');
 
 :root {
-  font-family: 'DM Sans', 'Segoe UI', sans-serif;
-  color: #252534;
-  background: #f7f7fb;
+  font-family: 'DM Sans', 'Segoe UI', system-ui, sans-serif;
+  color: #171735;
+  background: #FAFAFD;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   font-optical-sizing: auto;
   font-weight: 400;
-  --ink: #252534;
-  --muted: #858596;
-  --soft: #a7a7b3;
-  --purple: #6f56dd;
-  --purple-dark: #5841c5;
-  --purple-light: #f0edff;
-  --line: #ececf2;
-  --surface: #fff;
-  --canvas: #f7f7fb;
-  --heading: 'Manrope', 'DM Sans', sans-serif;
+
+  /* Professional Color System */
+  --purple: #6C4DE6;
+  --purple-deep: #5535C9;
+  --purple-highlight: #8B6FF7;
+  --purple-light: #EDE8FF;
+  --lavender-bg: #F7F5FF;
+  --ink: #171735;
+  --secondary: #66667A;
+  --muted: #8E8EA3;
+  --soft: #8E8EA3;
+  --surface: #FFFFFF;
+  --surface-elevated: #FFFFFF;
+  --canvas: #FAFAFD;
+  --line: #E8E7F0;
+
+  --green: #35B88A;
+  --green-bg: #E8F8F2;
+  --yellow: #E7A93B;
+  --yellow-bg: #FFF7E5;
+  --red: #E05252;
+  --red-bg: #FFF0F0;
+
+  --card-radius: 16px;
+  --card-radius-lg: 20px;
+  --card-shadow: 0 4px 20px rgba(80, 60, 160, 0.08);
+  --card-shadow-strong: 0 12px 36px rgba(80, 60, 160, 0.14);
+  --heading: 'Plus Jakarta Sans', 'DM Sans', sans-serif;
+}
+
+html[data-theme='dark'] {
+  --purple: #8B6FF7;
+  --purple-deep: #6C4DE6;
+  --purple-highlight: #A792FA;
+  --purple-light: rgba(139, 111, 247, 0.16);
+  --lavender-bg: #1E1D34;
+  --ink: #F7F7FF;
+  --secondary: #A9A9BD;
+  --muted: #8E8EA3;
+  --soft: #7E7E98;
+  --surface: #19192A;
+  --surface-elevated: #212136;
+  --canvas: #11111F;
+  --line: #2A2940;
+
+  --green: #35B88A;
+  --green-bg: rgba(53, 184, 138, 0.15);
+  --yellow: #E7A93B;
+  --yellow-bg: rgba(231, 169, 59, 0.15);
+  --red: #E05252;
+  --red-bg: rgba(224, 82, 82, 0.15);
+
+  --card-shadow: 0 6px 24px rgba(0, 0, 0, 0.28);
+  --card-shadow-strong: 0 16px 44px rgba(0, 0, 0, 0.42);
 }
 
 * { box-sizing: border-box; }
-body { margin: 0; min-width: 320px; min-height: 100vh; }
+html { scroll-behavior: smooth; }
+body { margin: 0; min-width: 320px; min-height: 100vh; color: var(--ink); background: var(--canvas); overflow-x: hidden; }
 button, input, textarea, select { font: inherit; }
 button { cursor: pointer; }
-button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, summary:focus-visible { outline: 3px solid #aa9bff; outline-offset: 3px; }
+button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--purple-highlight);
+  outline-offset: 2px;
+}
 a { color: inherit; }
 #root { min-height: 100vh; }
-::selection { color: #38247e; background: #e8e1ff; }
+::selection { color: #FFFFFF; background: #6C4DE6; }
