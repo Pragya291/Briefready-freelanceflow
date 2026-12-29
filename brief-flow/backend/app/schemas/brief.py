@@ -69,3 +69,181 @@ class AnalysisInput(BaseModel):
     def valid_request(self):
         if len(self.request.strip())<3: raise ValueError("Paste a meaningful request")
         return self
+
+
+# --- BriefReady API & Integration Schemas ---
+
+from datetime import datetime
+from pydantic import ConfigDict, field_validator
+from app.core.config import POLICY
+
+BriefStatus = Literal["draft", "approved", "converted"]
+ProjectStatus = Literal["ACTIVE", "COMPLETED", "ON_HOLD"]
+
+
+def _validate_string_list(values: object, field_name: str) -> list[str]:
+    """Ensure AI/user list fields contain only non-empty strings."""
+    if not isinstance(values, list):
+        raise ValueError(f"{field_name} must be a list of strings")
+    cleaned: list[str] = []
+    for item in values:
+        if not isinstance(item, str):
+            raise ValueError(f"All items in {field_name} must be strings")
+        stripped = item.strip()
+        if not stripped:
+            raise ValueError(f"Items in {field_name} cannot be empty")
+        cleaned.append(stripped)
+    return cleaned
+
+
+class BriefAnalyzeRequest(BaseModel):
+    """Input payload for POST /api/brief/analyze."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    request: str
+
+    @field_validator("request")
+    @classmethod
+    def validate_request_text(cls, value: str) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("Client request cannot be empty.")
+        if len(value) > POLICY.max_request_chars:
+            raise ValueError(
+                f"Client request exceeds maximum length of {POLICY.max_request_chars} characters."
+            )
+        return value
+
+
+class StructuredBrief(BaseModel):
+    """Validated BriefReady structured brief returned by AI analysis and editing."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirmed_requirements: list[str] = Field(default_factory=list)
+    unclear_requirements: list[str] = Field(default_factory=list)
+    missing_decisions: list[str] = Field(default_factory=list)
+    original_request: str
+    deliverables: list[str] = Field(default_factory=list)
+    client_questions: list[str] = Field(default_factory=list)
+
+    @field_validator("original_request")
+    @classmethod
+    def validate_original_request(cls, value: str) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("original_request must be a non-empty string.")
+        return value
+
+    @field_validator(
+        "confirmed_requirements",
+        "unclear_requirements",
+        "missing_decisions",
+        "deliverables",
+        "client_questions",
+        mode="before",
+    )
+    @classmethod
+    def validate_lists(cls, value: object, info) -> list[str]:
+        return _validate_string_list(value, info.field_name)
+
+
+class BriefSaveRequest(StructuredBrief):
+    """Input payload for POST /api/brief/save."""
+
+    title: str | None = Field(default=None, max_length=150)
+    client_name: str | None = Field(default=None, max_length=150)
+    client_id: str | None = Field(default=None, max_length=100)
+    status: BriefStatus = "approved"
+    notes: str | None = Field(default=None, max_length=8000)
+
+
+class BriefUpdateRequest(BaseModel):
+    """Input payload for PUT /api/brief/{id}."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str | None = Field(default=None, max_length=150)
+    client_name: str | None = Field(default=None, max_length=150)
+    client_id: str | None = Field(default=None, max_length=100)
+    status: BriefStatus | None = None
+    notes: str | None = Field(default=None, max_length=8000)
+    confirmed_requirements: list[str] | None = None
+    unclear_requirements: list[str] | None = None
+    missing_decisions: list[str] | None = None
+    original_request: str | None = None
+    deliverables: list[str] | None = None
+    client_questions: list[str] | None = None
+
+    @field_validator(
+        "confirmed_requirements",
+        "unclear_requirements",
+        "missing_decisions",
+        "deliverables",
+        "client_questions",
+        mode="before",
+    )
+    @classmethod
+    def validate_optional_lists(cls, value: object, info) -> list[str] | None:
+        if value is None:
+            return None
+        return _validate_string_list(value, info.field_name)
+
+    @field_validator("original_request")
+    @classmethod
+    def validate_optional_original_request(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("original_request cannot be empty.")
+        return value
+
+    @model_validator(mode="after")
+    def require_at_least_one_field(self) -> "BriefUpdateRequest":
+        if not self.model_fields_set:
+            raise ValueError("Provide at least one field to update.")
+        return self
+
+
+class SavedBrief(StructuredBrief):
+    """Persisted BriefReady record returned by save, get, and update endpoints."""
+
+    id: str
+    source_brief_id: str
+    title: str
+    client_name: str | None = None
+    client_id: str | None = None
+    status: BriefStatus = "approved"
+    notes: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class ProjectTaskDraft(BaseModel):
+    """Task payload prepared from an approved BriefReady deliverable."""
+
+    title: str
+    description: str | None = None
+    status: Literal["TODO"] = "TODO"
+    priority: Literal["LOW", "MEDIUM", "HIGH"] = "MEDIUM"
+
+
+class ProjectPreparationRequest(BaseModel):
+    """Optional overrides when preparing an approved brief for project creation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    project_name: str | None = Field(default=None, min_length=1, max_length=150)
+    client: str | None = Field(default=None, max_length=150)
+    status: ProjectStatus = "ON_HOLD"
+
+
+class PreparedProjectPayload(BaseModel):
+    """FreelanceFlow project-creation payload prepared from an approved brief."""
+
+    project_name: str
+    client: str | None = None
+    description: str
+    requirements: list[str]
+    deliverables: list[str]
+    tasks: list[ProjectTaskDraft]
+    client_questions: list[str]
+    source_brief_id: str
+    status: ProjectStatus = "ON_HOLD"
