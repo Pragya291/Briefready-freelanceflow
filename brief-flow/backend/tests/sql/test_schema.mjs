@@ -1,0 +1,90 @@
+/* Actual new schema & migration executed in a disposable PostgreSQL-compatible in-memory engine.
+   This does not contact Supabase or touch a real database. */
+import {PGlite} from "@electric-sql/pglite";
+import fs from "node:fs";
+import assert from "node:assert/strict";
+
+const A="10000000-0000-4000-8000-000000000001";
+const B="10000000-0000-4000-8000-000000000002";
+const C="10000000-0000-4000-8000-000000000003";
+const D="10000000-0000-4000-8000-000000000004";
+const K="10000000-0000-4000-8000-000000000005";
+const K2="10000000-0000-4000-8000-000000000006";
+const db=new PGlite();
+await db.exec(`
+create role authenticated;
+create role anon;
+create role service_role bypassrls;
+create schema auth;
+create table auth.users(id uuid primary key);
+create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('test.uid',true),'')::uuid$$;
+grant usage on schema auth to authenticated,anon,service_role;
+grant execute on function auth.uid() to authenticated,anon,service_role;
+insert into auth.users values ('${A}'),('${B}'),('${C}');
+`);
+// Apply the actual checked-in SQL in order.
+await db.exec(fs.readFileSync(new URL("../../../database/schema.sql",import.meta.url),"utf8"));
+await db.exec(fs.readFileSync(new URL("../../migrations/0008_briefready_import.sql",import.meta.url),"utf8"));
+const login=async id=>db.exec("reset role; select set_config('test.uid','"+id+"',false); set role authenticated");
+const admin=async()=>db.exec("reset role");
+const q=async(sql,params=[])=>db.query(sql,params);
+let cases=0;
+const check=(condition,label)=>{assert.ok(condition,label);cases++;console.log("PASS",label)};
+const rejects=async(fn,label)=>{await assert.rejects(fn);cases++;console.log("PASS",label)};
+const count=async(table)=>Number((await q("select count(*) as n from "+table)).rows[0].n);
+await login(A);
+check((await q("select public.my_role() as role")).rows[0].role==="freelancer","existing user default role");
+await rejects(()=>q("update user_roles set role='client' where user_id=$1",[A]),"authenticated user cannot self-promote/change role");
+const client=(await q("insert into public.clients(name) values ('Test Client') returning id,user_id")).rows[0];
+check(client.user_id===A,"client owner bound to auth UID");
+await rejects(()=>q("insert into public.clients(name,user_id) values ('bad',$1)",[B]),"forged client owner denied");
+const p=(await q("insert into public.projects(client_id,name,budget) values($1,'Project',100) returning id,shared_with_client,status",[client.id])).rows[0];
+check(p.status==="ON_HOLD"&&!p.shared_with_client,"project defaults private and on hold");
+await rejects(()=>q("insert into public.projects(client_id,name,budget,start_date,deadline) values($1,'Bad',0,'2027-02-01','2027-01-01')",[client.id]),"invalid date order blocked");
+const task=(await q("insert into public.tasks(project_id,title) values($1,'Build booking') returning id,client_visible",[p.id])).rows[0];
+check(!task.client_visible,"tasks private by default");
+await login(B);
+check(await count("clients")===0&&await count("projects")===0&&await count("tasks")===0,"cross-owner SELECT isolation");
+await rejects(()=>q("insert into public.projects(client_id,name,budget) values($1,'Foreign',20)",[client.id]),"project insert cannot use another owner's client");
+await rejects(()=>q("insert into public.tasks(project_id,title) values($1,'Foreign task')",[p.id]),"task insert cannot use another owner's project");
+check((await q("update public.projects set name='Foreign edit' where id=$1 returning id",[p.id])).rows.length===0,"cross-owner UPDATE blocked");
+
+await admin();await q("update public.user_roles set role='client' where user_id=$1",[C]);
+await q("insert into public.client_links(client_id,client_user_id) values($1,$2)",[client.id,C]);
+await q("insert into auth.users values($1)",[D]);
+check((await q("select role from public.user_roles where user_id=$1",[D])).rows[0].role==="freelancer","new signup role trigger");
+await login(C);
+check((await q("select public.my_role() as role")).rows[0].role==="client","trusted client role");
+check((await q("select * from public.client_projects()")).rows.length===0,"private project not visible to client");
+await rejects(()=>q("insert into public.clients(name) values('Unauthorized')"),"client cannot create private client records");
+await login(A);await q("update public.projects set shared_with_client=true where id=$1",[p.id]);
+await q("update public.tasks set client_visible=true where id=$1",[task.id]);
+await login(C);
+const shared=(await q("select * from public.client_projects()")).rows;
+check(shared.length===1&&shared[0].id===p.id&&!Object.hasOwn(shared[0],"budget"),"linked client receives curated shared project");
+check((await q("select * from public.client_tasks()")).rows.length===1,"client sees explicitly shared task");
+check(await count("projects")===0&&await count("tasks")===0,"client direct table SELECT remains private");
+await login(D);check((await q("select * from public.client_projects()")).rows.length===0,"unlinked user cannot read shared project");
+
+const importFn=async (key=K,id=client.id,tasks=["Website","Booking"])=>q("select public.import_briefready($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8::jsonb) as id",[key,id,"Reviewed website",1000,null,JSON.stringify({original_request:"Website and booking",edited_scope:"Reviewed"}),JSON.stringify(tasks),JSON.stringify([{title:"Date open"}])]);
+await login(A);
+const imported=(await importFn()).rows[0].id;
+check(!!imported&&await count("briefready_imports")===1,"atomic private brief imported");
+check((await q("select count(*)::int n from public.tasks where project_id=$1",[imported])).rows[0].n===2,"selected tasks created");
+check((await importFn()).rows[0].id===imported&&await count("briefready_imports")===1,"same key retry idempotent");
+await rejects(()=>importFn(K,client.id,["Different"]),"request key with changed payload rejected");
+await rejects(()=>importFn(K2,client.id,[""]),"invalid task rejected");
+check(await count("briefready_imports")===1,"no partial import from rejected input");
+// Force a failure during task insert (after project insert) in the disposable database.
+await admin();
+await db.exec("create function briefflow_private.test_task_failure() returns trigger language plpgsql as $$begin if new.title='FAIL FIXTURE' then raise exception 'fixture failure'; end if; return new; end$$; create trigger fixture_abort before insert on public.tasks for each row execute function briefflow_private.test_task_failure();");
+await login(A);const projectsBefore=await count("projects");
+await rejects(()=>importFn(K2,client.id,["FAIL FIXTURE"]),"mid-transaction failure propagates");
+check(await count("projects")===projectsBefore&&await count("briefready_imports")===1,"project and tasks rollback atomically");
+await login(B);check(await count("briefready_imports")===0,"other freelancer cannot read reviewed brief");
+await rejects(()=>importFn(K2),"cross-owner brief create denied");
+await login(C);await rejects(()=>importFn(K2),"client role cannot import");
+await admin();await db.exec("set role anon");await rejects(()=>importFn(K2),"anonymous cannot import");
+await admin();await rejects(()=>db.exec(fs.readFileSync(new URL("../../../database/schema.sql",import.meta.url),"utf8")),"fresh schema refuses overwrite");
+console.log("SQL fixture checks passed:",cases);
+await db.close();
