@@ -16,6 +16,10 @@ export function resolveWorkspaceState(
   return { authenticated: false, demo: demoSession }
 }
 
+export function authenticatedSessionClearsDemo(session: Session | null): boolean {
+  return Boolean(session)
+}
+
 const url = import.meta.env.VITE_SUPABASE_URL as string | undefined
 const key = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined
 

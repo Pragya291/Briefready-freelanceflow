@@ -2,6 +2,11 @@ export type BriefLifecycleStage = 'Draft' | 'Analyzed' | 'Reviewed' | 'Approved'
 
 export type Brief = {
   id: string
+  backendId?: string
+  backendStatus?: 'draft' | 'approved' | 'converted'
+  isBackendSynced?: boolean
+  clientId?: string
+  notes?: string
   title: string
   clientName?: string
   category: string
@@ -23,6 +28,8 @@ export type TaskPriority = 'High' | 'Medium' | 'Low'
 
 export type Task = {
   id: string
+  projectId?: string
+  isBackendSynced?: boolean
   title: string
   status: TaskStatus
   priority?: TaskPriority
@@ -63,6 +70,9 @@ export type ActivityItem = {
 
 export type Project = {
   id: string
+  clientId?: string
+  isBackendSynced?: boolean
+  backendStatus?: 'ACTIVE' | 'COMPLETED' | 'ON_HOLD'
   name: string
   description: string
   deadline: string

@@ -1,6 +1,45 @@
-import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import axios from 'axios'
+import type { Session } from '@supabase/supabase-js'
 import './App.css'
+import {
+  checkBackendHealth,
+  getApiErrorMessage,
+  isSupabaseConfigured,
+  supabase,
+} from './services/api'
+import { authenticatedSessionClearsDemo } from './services/auth'
+import {
+  analyzeBrief,
+  clearStoredBackendBriefIds,
+  createProjectFromBrief,
+  forgetBackendBriefId,
+  getBrief,
+  getStoredBackendBriefIds,
+  saveBrief,
+  toBriefSavePayload,
+  toBriefUpdatePayload,
+  toFrontendBrief,
+  updateBriefRecord,
+} from './services/briefService'
+import {
+  createClient as createClientRecord,
+  createTaskRecord,
+  deleteTaskRecord,
+  listClients,
+  listProjects,
+  listTasks,
+  mapBackendProjectToFrontend,
+  mapBackendTaskToFrontend,
+  mapFrontendProjectStatusToBackend,
+  mapFrontendTaskPriorityToBackend,
+  mapFrontendTaskStatusToBackend,
+  updateClient as updateClientRecord,
+  updateProjectRecord,
+  updateTaskRecord,
+  type ClientRecord,
+} from './services/projectService'
 import {
   DEMO_ACCOUNT,
   EXAMPLE_REQUEST,
@@ -25,10 +64,6 @@ import {
   type TaskPriority,
   type TaskStatus,
 } from './utils/demoData'
-import { analyzeBrief } from './services/briefService'
-import { api } from './services/api'
-import { resolveWorkspaceState, supabaseAuth } from './services/auth'
-import type { Session } from '@supabase/supabase-js'
 
 const iconPaths: Record<string, ReactNode> = {
   grid: <><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /></>,
@@ -112,16 +147,11 @@ function readStore(): Store {
         projects: Array.isArray(parsed.projects) ? parsed.projects : [],
         activities: Array.isArray(parsed.activities) ? parsed.activities : [],
       }
-
     }
   } catch (error) {
     console.error('Could not load saved BriefFlow workspace data.', error)
   }
   return createInitialDemoStore()
-}
-
-function emptyStore(): Store {
-  return { briefs: [], projects: [], activities: [] }
 }
 
 function readPreferences() {
@@ -183,12 +213,11 @@ function AppRoutes() {
   const navigate = useNavigate()
   const [demoSession, setDemoSession] = useState<boolean>(readDemoSession)
   const [authSession, setAuthSession] = useState<Session | null>(null)
-  const [authLoading, setAuthLoading] = useState(true)
-  const [workspaceLoading, setWorkspaceLoading] = useState(false)
-  const [store, setStore] = useState<Store>(() => readDemoSession() ? readStore() : emptyStore())
-  const [realClients, setRealClients] = useState<Array<{ id: string; name: string; email?: string }>>([])
+  const [authReady, setAuthReady] = useState<boolean>(!isSupabaseConfigured)
+  const [store, setStore] = useState<Store>(readStore)
+  const [backendClients, setBackendClients] = useState<ClientRecord[]>([])
   const [theme, setTheme] = useState<'dark' | 'light'>(readTheme)
-  const [activeProjectId, setActiveProjectId] = useState(() => '')
+  const [activeProjectId, setActiveProjectId] = useState(() => readStore().projects[0]?.id ?? '')
   const [mobileOpen, setMobileOpen] = useState(false)
   const [profileOpen, setProfileOpen] = useState(false)
   const [notificationsOpen, setNotificationsOpen] = useState(false)
@@ -203,7 +232,14 @@ function AppRoutes() {
   const [request, setRequest] = useState('')
   const [analyzing, setAnalyzing] = useState(false)
   const [analysisProgress, setAnalysisProgress] = useState(0)
+  const [analysisError, setAnalysisError] = useState('')
   const [activeBriefId, setActiveBriefId] = useState('')
+  const [briefLoading, setBriefLoading] = useState(false)
+  const [savingBrief, setSavingBrief] = useState(false)
+  const [approvingBrief, setApprovingBrief] = useState(false)
+  const [creatingProject, setCreatingProject] = useState(false)
+  const [reanalyzing, setReanalyzing] = useState(false)
+  const [workspaceLoading, setWorkspaceLoading] = useState(false)
   const [editing, setEditing] = useState(false)
   const [approvalStage, setApprovalStage] = useState<number | null>(null)
   const [draggingItem, setDraggingItem] = useState<{ field: string; index: number } | null>(null)
@@ -223,125 +259,148 @@ function AppRoutes() {
   const setClientEmail = (value: string) => setPreferences((current) => ({ ...current, clientEmail: value }))
   const [settingsSaved, setSettingsSaved] = useState(false)
   const [now, setNow] = useState(() => Date.now())
-  const accountName =
-    (authSession?.user.user_metadata?.display_name as string | undefined) ||
-    authSession?.user.email ||
-    DEMO_ACCOUNT.name
-  const accountEmail = authSession?.user.email || DEMO_ACCOUNT.email
-  const accountWorkspace = authSession ? 'Personal Workspace' : DEMO_ACCOUNT.workspace
-  const accountInitials =
-    accountName
-      .split(/\s+/)
-      .slice(0, 2)
-      .map((part) => part.charAt(0).toUpperCase())
-      .join('') || 'BR'
+
+  const isAuthenticated = Boolean(authSession?.access_token)
+  const activeAccountName = authSession?.user?.user_metadata?.full_name || authSession?.user?.email?.split('@')[0] || DEMO_ACCOUNT.name
+  const activeAccountEmail = authSession?.user?.email || DEMO_ACCOUNT.email
+  const activeWorkspaceLabel = isAuthenticated ? 'BriefFlow Workspace' : DEMO_ACCOUNT.workspace
+  const activeAccountInitials = (activeAccountName.slice(0, 2) || DEMO_ACCOUNT.initials).toUpperCase()
+
+  const refreshFreelanceFlowWorkspace = useCallback(async () => {
+    if (!isSupabaseConfigured || !supabase) return
+    setWorkspaceLoading(true)
+    try {
+      const [clientsData, projectsData, tasksData] = await Promise.all([
+        listClients(100, 0),
+        listProjects(100, 0),
+        listTasks(undefined, 100, 0),
+      ])
+      setBackendClients(clientsData)
+      const clientLookup = new Map(clientsData.map((c) => [c.id, c]))
+      const tasksByProject = new Map<string, Task[]>()
+      tasksData.forEach((taskRow) => {
+        const mapped = mapBackendTaskToFrontend(taskRow)
+        const existing = tasksByProject.get(taskRow.project_id) ?? []
+        existing.push(mapped)
+        tasksByProject.set(taskRow.project_id, existing)
+      })
+      const mappedProjects = projectsData.map((projRow) =>
+        mapBackendProjectToFrontend(projRow, tasksByProject.get(projRow.id) ?? [], clientLookup),
+      )
+      setStore((prev) => ({
+        ...prev,
+        projects: mappedProjects,
+      }))
+      setActiveProjectId((prevId) =>
+        mappedProjects.some((p) => p.id === prevId) ? prevId : (mappedProjects[0]?.id ?? ''),
+      )
+    } catch (error) {
+      setToast(getApiErrorMessage(error, 'Unable to load FreelanceFlow workspace data.'))
+    } finally {
+      setWorkspaceLoading(false)
+    }
+  }, [])
+
+  // Subscribe to Supabase auth session when configured (never hardcodes credentials).
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase) {
+      return
+    }
+    let mounted = true
+    supabase.auth.getSession().then(({ data }) => {
+      if (!mounted) return
+      setAuthSession(data.session ?? null)
+      if (authenticatedSessionClearsDemo(data.session)) {
+        setDemoSession(false)
+        try {
+          sessionStorage.removeItem(DEMO_SESSION_KEY)
+        } catch {
+          // ignore storage errors
+        }
+      }
+      setAuthReady(true)
+    })
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      if (!mounted) return
+      setAuthSession(nextSession)
+      if (authenticatedSessionClearsDemo(nextSession)) {
+        setDemoSession(false)
+        try {
+          sessionStorage.removeItem(DEMO_SESSION_KEY)
+        } catch {
+          // ignore storage errors
+        }
+      }
+      if (!nextSession) setBackendClients([])
+      setAuthReady(true)
+    })
+    return () => {
+      mounted = false
+      listener.subscription.unsubscribe()
+    }
+  }, [])
+
+  // Hydrate saved BriefReady briefs from GET /api/brief/{brief_id} on load/refresh.
+  useEffect(() => {
+    let cancelled = false
+    const hydrateBackendBriefs = async () => {
+      const health = await checkBackendHealth()
+      if (cancelled || !health) return
+      const storedIds = getStoredBackendBriefIds()
+      if (storedIds.length === 0) return
+      const results = await Promise.allSettled(storedIds.map((id) => getBrief(id)))
+      if (cancelled) return
+      const fetched: Brief[] = []
+      results.forEach((result, index) => {
+        if (result.status === 'fulfilled') {
+          fetched.push(toFrontendBrief(result.value))
+        } else if (axios.isAxiosError(result.reason) && result.reason.response?.status === 404) {
+          forgetBackendBriefId(storedIds[index])
+        }
+      })
+      if (fetched.length > 0) {
+        setStore((prev) => {
+          const fetchedById = new Map(fetched.map((b) => [b.id, b]))
+          const remaining = prev.briefs.filter((b) => !fetchedById.has(b.id) && !fetchedById.has(b.backendId ?? ''))
+          const mergedFetched = fetched.map((b) => {
+            const prevMatch = prev.briefs.find((old) => old.id === b.id || old.backendId === b.id)
+            return prevMatch
+              ? {
+                  ...b,
+                  category: prevMatch.category || b.category,
+                  deadline: prevMatch.deadline || b.deadline,
+                  projectId: prevMatch.projectId ?? b.projectId,
+                }
+              : b
+          })
+          return {
+            ...prev,
+            briefs: [...mergedFetched, ...remaining],
+          }
+        })
+      }
+    }
+    void hydrateBackendBriefs()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  // Hydrate FreelanceFlow projects, tasks, and clients when authenticated via Supabase.
+  useEffect(() => {
+    if (!isAuthenticated) {
+      return
+    }
+    void refreshFreelanceFlowWorkspace()
+  }, [isAuthenticated, refreshFreelanceFlowWorkspace])
 
   useEffect(() => {
     try {
-      if (demoSession) localStorage.setItem(STORAGE_KEY, JSON.stringify(store))
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(store))
     } catch (error) {
       console.error('Could not save BriefFlow workspace data.', error)
     }
-  }, [store, demoSession])
-
-  useEffect(() => {
-    let unsubscribe: (() => void) | undefined
-    let cancelled = false
-    const activateSession = async (session: Session | null) => {
-      if (cancelled) return
-      setAuthSession(session)
-      setAuthLoading(false)
-      if (!session) {
-        if (!demoSession) setStore(emptyStore())
-        setRealClients([])
-        return
-      }
-      setDemoSession(false)
-      try {
-        sessionStorage.removeItem(DEMO_SESSION_KEY)
-      } catch {
-        // ignore storage errors
-      }
-      setWorkspaceLoading(true)
-      try {
-        const [clients, projects, tasks] = await Promise.all([
-          api.listClients(),
-          api.listProjects(),
-          api.listTasks(),
-        ])
-        if (cancelled) return
-        const clientById = new Map(clients.map((client) => [client.id, client]))
-        const mappedProjects: Project[] = projects.map((project) => {
-          const client = clientById.get(project.client_id)
-          const projectTasks = tasks
-            .filter((task) => task.project_id === project.id)
-            .map((task) => ({
-              id: task.id,
-              title: task.title,
-              status:
-                task.status === 'TODO'
-                  ? 'To Do'
-                  : task.status === 'IN_PROGRESS'
-                    ? 'In Progress'
-                    : 'Completed',
-              priority:
-                task.priority === 'HIGH'
-                  ? 'High'
-                  : task.priority === 'LOW'
-                    ? 'Low'
-                    : 'Medium',
-              deadline: task.due_date,
-              sourceDeliverable: task.description,
-            } satisfies Task))
-          return {
-            id: project.id,
-            name: project.name,
-            description: project.description ?? '',
-            deadline: project.deadline ?? '',
-            client: client?.name || 'Client',
-            email: client?.email || '',
-            status:
-              project.status === 'ACTIVE'
-                ? 'On Track'
-                : project.status === 'COMPLETED'
-                  ? 'Completed'
-                  : 'On Hold',
-            budgetTotal: Number(project.budget ?? 0),
-            budgetSpent: 0,
-            tasks: projectTasks,
-            files: [],
-            invoices: [],
-            seconds: 0,
-            timeEntries: [],
-          }
-        })
-        setRealClients(clients.map((client) => ({ id: client.id, name: client.name, email: client.email })))
-        setStore({ briefs: [], projects: mappedProjects, activities: [] })
-        setActiveProjectId(mappedProjects[0]?.id ?? '')
-      } catch (error) {
-        if (!cancelled) {
-          setRealClients([])
-          setStore(emptyStore())
-          setToast(error instanceof Error ? error.message : 'Unable to load workspace data.')
-        }
-      } finally {
-        if (!cancelled) setWorkspaceLoading(false)
-      }
-    }
-
-    supabaseAuth.getSession()
-      .then((session) => activateSession(session))
-      .catch(() => activateSession(null))
-    try {
-      unsubscribe = supabaseAuth.onAuthStateChange((session) => {
-        void activateSession(session)
-      })
-    } catch {
-      setAuthSession(null)
-      setAuthLoading(false)
-    }
-    return () => unsubscribe?.()
-  }, [demoSession])
+  }, [store])
 
   useEffect(() => {
     try {
@@ -481,15 +540,29 @@ function AppRoutes() {
       briefs: prev.briefs.map((brief) => (brief.id === id ? { ...brief, ...changes } : brief)),
     }))
 
-  const updateProjectById = (projectId: string, changes: Partial<Project>) =>
+  const updateProjectById = (projectId: string, changes: Partial<Project>, syncBackend = false) => {
     setStore((prev) => ({
       ...prev,
       projects: prev.projects.map((project) => (project.id === projectId ? { ...project, ...changes } : project)),
     }))
+    if (!syncBackend || !isAuthenticated) return
+    const target = store.projects.find((p) => p.id === projectId)
+    if (!target?.isBackendSynced) return
+    const patch: Record<string, unknown> = {}
+    if (changes.name !== undefined) patch.name = changes.name
+    if (changes.description !== undefined) patch.description = changes.description
+    if (changes.deadline !== undefined) patch.deadline = changes.deadline || null
+    if (changes.status !== undefined) patch.status = mapFrontendProjectStatusToBackend(changes.status)
+    if (Object.keys(patch).length === 0) return
+    void updateProjectRecord(projectId, patch).catch((error) => {
+      setToast(getApiErrorMessage(error, 'Failed to update project.'))
+      void refreshFreelanceFlowWorkspace()
+    })
+  }
 
-  const updateProject = (changes: Partial<Project>) => {
+  const updateProject = (changes: Partial<Project>, syncBackend = false) => {
     if (!currentProject) return
-    updateProjectById(currentProject.id, changes)
+    updateProjectById(currentProject.id, changes, syncBackend)
   }
 
   const navigateTo = (path: string) => {
@@ -497,72 +570,119 @@ function AppRoutes() {
     navigate(path)
   }
 
+  const openBriefById = async (id: string) => {
+    setActiveBriefId(id)
+    setEditing(false)
+    setApprovalStage(null)
+    navigateTo('/create')
+    const localMatch = store.briefs.find((b) => b.id === id)
+    const backendId = localMatch?.backendId ?? (getStoredBackendBriefIds().includes(id) ? id : undefined)
+    if (!backendId) return
+    setBriefLoading(true)
+    try {
+      const saved = await getBrief(backendId)
+      const mapped = toFrontendBrief(saved, localMatch)
+      setStore((prev) => ({
+        ...prev,
+        briefs: prev.briefs.some((b) => b.id === mapped.id || b.backendId === mapped.id)
+          ? prev.briefs.map((b) => (b.id === mapped.id || b.backendId === mapped.id ? mapped : b))
+          : [mapped, ...prev.briefs],
+      }))
+      setActiveBriefId(mapped.id)
+    } catch (error) {
+      if (axios.isAxiosError(error) && error.response?.status === 404) {
+        forgetBackendBriefId(backendId)
+      }
+      setToast(getApiErrorMessage(error, 'Could not refresh brief from server.'))
+    } finally {
+      setBriefLoading(false)
+    }
+  }
+
   const analyze = async (event: FormEvent) => {
     event.preventDefault()
-    if (request.trim().length < 3) {
-      setToast('Add a little more detail to the client request (at least 3 characters).')
+    if (analyzing) return
+    const trimmedRequest = request.trim()
+    if (trimmedRequest.length < 20) {
+      setAnalysisError('Add a little more detail to the client request (at least 20 characters).')
+      setToast('Add a little more detail to the client request (at least 20 characters).')
       return
     }
+    setAnalysisError('')
     setAnalyzing(true)
     setAnalysisProgress(12)
-    const controller = new AbortController()
-    const timeout = window.setTimeout(() => controller.abort(), 35000)
+    const progressTimer = window.setInterval(
+      () => setAnalysisProgress((current) => Math.min(current + 10, 88)),
+      350,
+    )
     try {
-      setAnalysisProgress(35)
-      const analysis = await analyzeBrief(request, controller.signal)
-      setAnalysisProgress(90)
-      const brief: Brief = {
-        id: crypto.randomUUID(),
-        title: title.trim() || 'Project brief',
-        clientName: clientName.trim() || 'Demo Client',
-        category: category || 'General',
-        deadline,
-        original: analysis.original,
-        confirmed: analysis.confirmed,
-        unclear: analysis.unclear,
-        missing: analysis.missing,
-        deliverables: analysis.deliverables,
-        questions: analysis.questions,
-        status: 'Draft',
-        lifecycle: 'Analyzed',
-        createdAt: new Date().toISOString(),
-      }
-      if (authSession) {
-        const saved = await api.saveBrief({
-          title: brief.title,
-          client_name: brief.clientName,
+      const structured = await analyzeBrief(trimmedRequest)
+      setAnalysisProgress(92)
+      const derivedTitle =
+        title.trim() ||
+        structured.confirmed_requirements[0]?.slice(0, 120) ||
+        `${category} Brief`
+
+      let finalBrief: Brief
+      try {
+        const saved = await saveBrief({
+          title: derivedTitle,
+          client_name: clientName.trim() || null,
           status: 'draft',
-          confirmed_requirements: brief.confirmed,
-          unclear_requirements: brief.unclear,
-          missing_decisions: brief.missing,
-          original_request: brief.original,
-          deliverables: brief.deliverables,
-          client_questions: brief.questions,
+          original_request: structured.original_request,
+          confirmed_requirements: structured.confirmed_requirements,
+          unclear_requirements: structured.unclear_requirements,
+          missing_decisions: structured.missing_decisions,
+          deliverables: structured.deliverables,
+          client_questions: structured.client_questions,
         })
-        if (typeof saved.id === 'string') brief.id = saved.id
+        finalBrief = toFrontendBrief(saved, { category, deadline, clientName })
+        setToast('BriefReady AI analyzed and saved your brief.')
+      } catch (saveError) {
+        finalBrief = {
+          id: crypto.randomUUID(),
+          isBackendSynced: false,
+          backendStatus: 'draft',
+          title: derivedTitle,
+          clientName: clientName.trim() || 'Demo Client',
+          category,
+          deadline,
+          original: structured.original_request,
+          confirmed: structured.confirmed_requirements,
+          unclear: structured.unclear_requirements,
+          missing: structured.missing_decisions,
+          deliverables: structured.deliverables,
+          questions: structured.client_questions,
+          status: 'Draft',
+          lifecycle: 'Analyzed',
+          createdAt: new Date().toISOString(),
+        }
+        setToast(getApiErrorMessage(saveError, 'Brief analyzed, but saving failed. Click Save brief to retry.'))
       }
-      setAnalysisProgress(100)
+
       const clarifyItem: ActivityItem = {
         id: crypto.randomUUID(),
         kind: 'clarification',
         title: 'AI brief analyzed',
-        detail: `${brief.title} · ${analysis.analysisMethod === 'rule-based' ? 'deterministic fallback' : 'AI'} · ${brief.unclear.length} unclear items flagged`,
+        detail: `${finalBrief.title} · ${finalBrief.unclear.length} unclear items flagged`,
         timeLabel: 'Just now',
       }
       setStore((prev) => ({
         ...prev,
-        briefs: [brief, ...prev.briefs],
+        briefs: [finalBrief, ...prev.briefs],
         activities: [clarifyItem, ...(prev.activities ?? [])].slice(0, 12),
       }))
-      setActiveBriefId(brief.id)
+      setAnalysisProgress(100)
+      setActiveBriefId(finalBrief.id)
       setEditing(false)
       setApprovalStage(null)
-      setToast(analysis.notice)
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unable to analyze the request.'
+      const message = getApiErrorMessage(error, 'BriefReady analysis failed. Please try again.')
+      setAnalysisError(message)
       setToast(message)
+      setAnalysisProgress(0)
     } finally {
-      window.clearTimeout(timeout)
+      window.clearInterval(progressTimer)
       setAnalyzing(false)
     }
   }
@@ -571,57 +691,99 @@ function AppRoutes() {
     setRequest('')
     setTitle('')
     setDeadline('')
+    setAnalysisError('')
     setActiveBriefId('')
     setEditing(false)
     setApprovalStage(null)
     navigateTo('/create')
   }
 
-  const confirmBrief = async () => {
-    if (!activeBrief) return
-    if (authSession) {
-      try {
-        await api.updateBrief(activeBrief.id, { status: 'approved' })
-      } catch (error) {
-        setToast(error instanceof Error ? error.message : 'Unable to approve the brief.')
-        return
-      }
+  const saveActiveBrief = async () => {
+    if (!activeBrief || savingBrief) return
+    setSavingBrief(true)
+    try {
+      const saved = activeBrief.backendId
+        ? await updateBriefRecord(activeBrief.backendId, toBriefUpdatePayload(activeBrief))
+        : await saveBrief(toBriefSavePayload(activeBrief, activeBrief.status === 'Confirmed' ? 'approved' : 'draft'))
+      const mapped = toFrontendBrief(saved, activeBrief)
+      setStore((prev) => ({
+        ...prev,
+        briefs: prev.briefs.map((b) => (b.id === activeBrief.id ? mapped : b)),
+      }))
+      setActiveBriefId(mapped.id)
+      setEditing(false)
+      setToast('Brief changes saved.')
+    } catch (error) {
+      setToast(getApiErrorMessage(error, 'Unable to save brief changes.'))
+    } finally {
+      setSavingBrief(false)
     }
-    updateBrief(activeBrief.id, { status: 'Confirmed', lifecycle: 'Approved' })
-    recordActivity('approved', 'Brief approved', `${activeBrief.title} · ${activeBrief.clientName || clientName}`)
-    setToast('Brief approved. Ready to launch your FreelanceFlow project.')
+  }
+
+  const confirmBrief = async () => {
+    if (!activeBrief || approvingBrief) return
+    setApprovingBrief(true)
+    try {
+      const saved = activeBrief.backendId
+        ? await updateBriefRecord(activeBrief.backendId, {
+            ...toBriefUpdatePayload(activeBrief),
+            status: 'approved',
+          })
+        : await saveBrief(toBriefSavePayload(activeBrief, 'approved'))
+      const mapped = toFrontendBrief(saved, activeBrief)
+      setStore((prev) => ({
+        ...prev,
+        briefs: prev.briefs.map((b) => (b.id === activeBrief.id ? mapped : b)),
+      }))
+      setActiveBriefId(mapped.id)
+      recordActivity('approved', 'Brief approved', `${mapped.title} · ${mapped.clientName || clientName}`)
+      setToast('Brief approved. Ready to launch your FreelanceFlow project.')
+    } catch (error) {
+      setToast(getApiErrorMessage(error, 'Unable to approve brief. Please try again.'))
+    } finally {
+      setApprovingBrief(false)
+    }
   }
 
   const regenerateBrief = async () => {
-    if (!activeBrief) return
+    if (!activeBrief || reanalyzing) return
+    setReanalyzing(true)
     try {
-      const refreshed = await analyzeBrief(activeBrief.original)
-      if (authSession) {
-        await api.updateBrief(activeBrief.id, {
-          confirmed_requirements: refreshed.confirmed,
-          unclear_requirements: refreshed.unclear,
-          missing_decisions: refreshed.missing,
-          deliverables: refreshed.deliverables,
-          client_questions: refreshed.questions,
+      const structured = await analyzeBrief(activeBrief.original)
+      if (activeBrief.backendId) {
+        const saved = await updateBriefRecord(activeBrief.backendId, {
+          confirmed_requirements: structured.confirmed_requirements,
+          unclear_requirements: structured.unclear_requirements,
+          missing_decisions: structured.missing_decisions,
+          deliverables: structured.deliverables,
+          client_questions: structured.client_questions,
+        })
+        const mapped = toFrontendBrief(saved, activeBrief)
+        setStore((prev) => ({
+          ...prev,
+          briefs: prev.briefs.map((b) => (b.id === activeBrief.id ? mapped : b)),
+        }))
+        setActiveBriefId(mapped.id)
+      } else {
+        updateBrief(activeBrief.id, {
+          confirmed: structured.confirmed_requirements,
+          unclear: structured.unclear_requirements,
+          missing: structured.missing_decisions,
+          deliverables: structured.deliverables,
+          questions: structured.client_questions,
+          lifecycle: activeBrief.status === 'Confirmed' ? 'Approved' : 'Reviewed',
         })
       }
-      updateBrief(activeBrief.id, {
-        confirmed: refreshed.confirmed,
-        unclear: refreshed.unclear,
-        missing: refreshed.missing,
-        deliverables: refreshed.deliverables,
-        questions: refreshed.questions,
-        status: 'Draft',
-        lifecycle: 'Reviewed',
-      })
-      setToast(`${refreshed.notice} Changed briefs must be reviewed again.`)
+      setToast('BriefReady AI refreshed the analysis from your original request.')
     } catch (error) {
-      setToast(error instanceof Error ? error.message : 'Unable to refresh the analysis.')
+      setToast(getApiErrorMessage(error, 'Unable to re-analyze this brief.'))
+    } finally {
+      setReanalyzing(false)
     }
   }
 
-  const createProject = (showTransition = true) => {
-    if (!activeBrief) return
+  const createProject = async (showTransition = true) => {
+    if (!activeBrief || creatingProject) return
     const existingProject = store.projects.find((p) => p.briefId === activeBrief.id || p.id === activeBrief.projectId)
     if (existingProject) {
       setActiveProjectId(existingProject.id)
@@ -629,73 +791,102 @@ function AppRoutes() {
       navigateTo('/projects/workspace')
       return
     }
-    const priorities: TaskPriority[] = ['High', 'Medium', 'Low']
-    const projectId = crypto.randomUUID()
-    const project: Project = {
-      id: projectId,
-      name: activeBrief.title,
-      description: activeBrief.original,
-      deadline: activeBrief.deadline,
-      client: activeBrief.clientName?.trim() || clientName.trim() || 'Demo Client',
-      email: clientEmail || 'client@example.com',
-      status: 'On Track',
-      budgetTotal: 45000,
-      budgetSpent: 0,
-      briefId: activeBrief.id,
-      tasks: activeBrief.deliverables.map((item, idx) => ({
-        id: crypto.randomUUID(),
-        title: item,
-        status: 'To Do',
-        priority: priorities[idx % priorities.length],
-        deadline: activeBrief.deadline || undefined,
-        assignee: DEMO_ACCOUNT.name,
-        sourceDeliverable: item,
-      })),
-      files: [],
-      invoices: [],
-      seconds: 0,
-      sessionSeconds: 0,
-      timeEntries: [],
-    }
-    setActiveProjectId(project.id)
-    setWorkspaceTab('Overview')
-    setStore((prev) => ({
-      ...prev,
-      briefs: prev.briefs.map((b) =>
-        b.id === activeBrief.id ? { ...b, status: 'Confirmed', lifecycle: 'Project Created', projectId } : b,
-      ),
-      projects: [project, ...prev.projects],
-      activities: [
-        {
-          id: crypto.randomUUID(),
-          kind: 'project' as const,
-          title: 'Project created',
-          detail: `${project.name} · ${project.tasks.length} tasks generated`,
-          timeLabel: 'Just now',
-        },
-        ...(activeBrief.status !== 'Confirmed'
-          ? [
-              {
-                id: crypto.randomUUID(),
-                kind: 'approved' as const,
-                title: 'Brief approved',
-                detail: `${activeBrief.title} · ${project.client}`,
-                timeLabel: 'Just now',
-              },
-            ]
-          : []),
-        ...(prev.activities ?? []),
-      ].slice(0, 12),
-    }))
-    if (showTransition) {
-      setApprovalStage(1)
-      window.setTimeout(() => setApprovalStage(2), 340)
-      window.setTimeout(() => setApprovalStage(3), 680)
-      window.setTimeout(() => setApprovalStage(4), 1020)
-      setToast('FreelanceFlow project workspace created.')
-    } else {
-      setToast('Project workspace created.')
-      navigateTo('/projects/workspace')
+
+    setCreatingProject(true)
+    try {
+      let briefId = activeBrief.backendId
+      let currentBackendStatus = activeBrief.backendStatus
+
+      if (!briefId) {
+        const saved = await saveBrief(toBriefSavePayload(activeBrief, 'approved'))
+        briefId = saved.id
+        currentBackendStatus = saved.status
+        const mappedSaved = toFrontendBrief(saved, activeBrief)
+        setStore((prev) => ({
+          ...prev,
+          briefs: prev.briefs.map((b) => (b.id === activeBrief.id ? mappedSaved : b)),
+        }))
+        setActiveBriefId(saved.id)
+      } else if (currentBackendStatus !== 'approved') {
+        const approved = await updateBriefRecord(briefId, {
+          ...toBriefUpdatePayload(activeBrief),
+          status: 'approved',
+        })
+        currentBackendStatus = approved.status
+        const mappedApproved = toFrontendBrief(approved, activeBrief)
+        setStore((prev) => ({
+          ...prev,
+          briefs: prev.briefs.map((b) => (b.id === activeBrief.id ? mappedApproved : b)),
+        }))
+      }
+
+      if (showTransition) setApprovalStage(1)
+      const resolvedClientName = activeBrief.clientName?.trim() || clientName.trim() || 'Demo Client'
+      const result = await createProjectFromBrief(briefId, {
+        project_name: activeBrief.title,
+        client_id: activeBrief.clientId || null,
+        client_name: resolvedClientName,
+        status: 'ON_HOLD',
+        budget: 0,
+        deadline: activeBrief.deadline || null,
+      })
+
+      if (showTransition) setApprovalStage(2)
+      const mappedTasks = result.tasks.map((taskRow) => mapBackendTaskToFrontend(taskRow))
+      const mappedProject = mapBackendProjectToFrontend(result.project, mappedTasks, undefined, {
+        clientName: resolvedClientName,
+        clientEmail: clientEmail || '',
+        briefId,
+      })
+
+      setActiveProjectId(mappedProject.id)
+      setWorkspaceTab('Overview')
+      setStore((prev) => ({
+        ...prev,
+        briefs: prev.briefs.map((b) =>
+          b.id === activeBrief.id || b.backendId === briefId
+            ? {
+                ...b,
+                id: briefId,
+                backendId: briefId,
+                isBackendSynced: true,
+                status: 'Confirmed',
+                backendStatus: result.brief_status,
+                lifecycle: 'Project Created',
+                projectId: mappedProject.id,
+              }
+            : b,
+        ),
+        projects: [mappedProject, ...prev.projects.filter((p) => p.id !== mappedProject.id)],
+        activities: [
+          {
+            id: crypto.randomUUID(),
+            kind: 'project' as const,
+            title: 'Project created',
+            detail: `${mappedProject.name} · ${result.tasks_created} tasks generated`,
+            timeLabel: 'Just now',
+          },
+          ...(prev.activities ?? []),
+        ].slice(0, 12),
+      }))
+
+      if (showTransition) {
+        window.setTimeout(() => setApprovalStage(3), 260)
+        window.setTimeout(() => setApprovalStage(4), 560)
+        setToast('FreelanceFlow project workspace created.')
+      } else {
+        setToast('Project workspace created.')
+        navigateTo('/projects/workspace')
+      }
+    } catch (error) {
+      setApprovalStage(null)
+      if (axios.isAxiosError(error) && error.response?.status === 401) {
+        setToast('Sign in with a connected account to create a FreelanceFlow project in the backend.')
+      } else {
+        setToast(getApiErrorMessage(error, 'Unable to create project from this brief.'))
+      }
+    } finally {
+      setCreatingProject(false)
     }
   }
 
@@ -778,29 +969,82 @@ function AppRoutes() {
     if (changes.status === 'Completed' && existingTask && existingTask.status !== 'Completed') {
       recordActivity('task', `${existingTask.title} completed`, targetProject.name)
     }
+    if (isAuthenticated && existingTask?.isBackendSynced) {
+      const patch: Record<string, unknown> = {}
+      if (changes.title !== undefined) patch.title = changes.title
+      if (changes.status !== undefined) patch.status = mapFrontendTaskStatusToBackend(changes.status)
+      if (changes.priority !== undefined) patch.priority = mapFrontendTaskPriorityToBackend(changes.priority)
+      if (changes.deadline !== undefined) patch.due_date = changes.deadline || null
+      if (Object.keys(patch).length > 0) {
+        void updateTaskRecord(taskId, patch).catch((error) => {
+          setToast(getApiErrorMessage(error, 'Failed to update task.'))
+          void refreshFreelanceFlowWorkspace()
+        })
+      }
+    }
   }
 
-  const addTask = (event: FormEvent, targetProjectId?: string) => {
+  const addTask = async (event: FormEvent, targetProjectId?: string) => {
     event.preventDefault()
     const pid = targetProjectId ?? currentProject?.id
-    if (!taskDraft.trim() || !pid) return
+    const cleanTitle = taskDraft.trim()
+    if (!cleanTitle || !pid) return
     const targetProject = store.projects.find((p) => p.id === pid)
     if (!targetProject) return
+
+    if (isAuthenticated && targetProject.isBackendSynced) {
+      try {
+        const created = await createTaskRecord({
+          project_id: pid,
+          title: cleanTitle,
+          status: 'TODO',
+          priority: mapFrontendTaskPriorityToBackend(taskPriorityDraft),
+          due_date: targetProject.deadline || null,
+        })
+        const mapped = mapBackendTaskToFrontend(created)
+        updateProjectById(pid, {
+          tasks: [mapped, ...targetProject.tasks],
+        })
+        setTaskDraft('')
+        setToast('Task added to project.')
+      } catch (error) {
+        setToast(getApiErrorMessage(error, 'Unable to create task.'))
+      }
+      return
+    }
+
     updateProjectById(pid, {
       tasks: [
         {
           id: crypto.randomUUID(),
-          title: taskDraft.trim(),
+          title: cleanTitle,
           status: 'To Do',
           priority: taskPriorityDraft,
           deadline: targetProject.deadline || undefined,
-          assignee: DEMO_ACCOUNT.name,
+          assignee: activeAccountName,
         },
         ...targetProject.tasks,
       ],
     })
     setTaskDraft('')
     setToast('Task added to project.')
+  }
+
+  const deleteTask = async (projectId: string, taskId: string) => {
+    const targetProject = store.projects.find((p) => p.id === projectId)
+    if (!targetProject) return
+    const existingTask = targetProject.tasks.find((t) => t.id === taskId)
+    if (isAuthenticated && existingTask?.isBackendSynced) {
+      try {
+        await deleteTaskRecord(taskId)
+        updateProjectById(projectId, { tasks: targetProject.tasks.filter((t) => t.id !== taskId) })
+        setToast('Task deleted.')
+      } catch (error) {
+        setToast(getApiErrorMessage(error, 'Unable to delete task.'))
+      }
+      return
+    }
+    updateProjectById(projectId, { tasks: targetProject.tasks.filter((t) => t.id !== taskId) })
   }
 
   const openInvoiceModal = (targetProjectId?: string) => {
@@ -899,14 +1143,7 @@ function AppRoutes() {
   const toggleTheme = () => setTheme((current) => (current === 'dark' ? 'light' : 'dark'))
 
   const enterDemoSession = () => {
-    if (authSession) {
-      void supabaseAuth.signOut()
-    }
-    setAuthSession(null)
     setDemoSession(true)
-    const demoStore = readStore()
-    setStore(demoStore)
-    setActiveProjectId(demoStore.projects[0]?.id ?? '')
     try {
       sessionStorage.setItem(DEMO_SESSION_KEY, 'active')
     } catch {
@@ -922,27 +1159,14 @@ function AppRoutes() {
     } catch {
       // ignore storage errors
     }
+    if (supabase && authSession) {
+      void supabase.auth.signOut()
+    }
     navigateTo('/auth?mode=login')
   }
 
-  const exitAuthenticatedSession = async () => {
-    try {
-      await supabaseAuth.signOut()
-    } finally {
-      setAuthSession(null)
-      setDemoSession(false)
-      setStore(emptyStore())
-      setRealClients([])
-      navigateTo('/auth?mode=login')
-    }
-  }
-
   if (route === '/' || route === '/about') return <Landing navigateTo={navigateTo} theme={theme} toggleTheme={toggleTheme} />
-  if (authLoading) {
-    return <main className="auth-page"><p role="status">Checking workspace session...</p></main>
-  }
   if (route === '/auth') {
-    if (authSession) return <Navigate to="/dashboard" replace />
     return (
       <AuthPage
         mode={new URLSearchParams(location.search).get('mode') === 'signup' ? 'signup' : 'login'}
@@ -950,21 +1174,16 @@ function AppRoutes() {
         toggleTheme={toggleTheme}
         navigateTo={navigateTo}
         onEnterDemo={enterDemoSession}
-        onAuthenticated={(session) => {
-          const workspace = resolveWorkspaceState(session, demoSession)
-          setAuthSession(session)
-          setDemoSession(workspace.demo)
-          navigateTo('/dashboard')
-        }}
       />
     )
   }
 
+  if (!authReady) {
+    return null
+  }
+
   if (!demoSession && !authSession) {
     return <Navigate to="/auth?mode=login" replace />
-  }
-  if (authSession && workspaceLoading) {
-    return <main className="auth-page"><p role="status">Loading your workspace...</p></main>
   }
 
   const isRouteActive = (path: string) => {
@@ -1002,7 +1221,7 @@ function AppRoutes() {
                 }}
                 className={`nav-link ${isRouteActive(path) ? 'nav-active' : ''}`}
               >
-                <Icon name={icon} />
+                <Icon name={icon} size={17} />
                 <span>{label}</span>
                 {label === 'My Briefs' && store.briefs.length > 0 && <span className="nav-count">{store.briefs.length}</span>}
               </Link>
@@ -1018,7 +1237,7 @@ function AppRoutes() {
                 onClick={() => setMobileOpen(false)}
                 className={`nav-link ${isRouteActive(path) ? 'nav-active' : ''}`}
               >
-                <Icon name={icon} />
+                <Icon name={icon} size={17} />
                 <span>{label}</span>
                 {label === 'Projects' && store.projects.length > 0 && <span className="nav-count">{store.projects.length}</span>}
               </Link>
@@ -1028,7 +1247,7 @@ function AppRoutes() {
           <div className="workspace-label">SETTINGS</div>
           <nav className="side-nav" aria-label="Settings Navigation">
             <Link to="/settings" onClick={() => setMobileOpen(false)} className={`nav-link ${isRouteActive('/settings') ? 'nav-active' : ''}`}>
-              <Icon name="settings" />
+              <Icon name="settings" size={17} />
               <span>Settings</span>
             </Link>
           </nav>
@@ -1055,10 +1274,10 @@ function AppRoutes() {
             </button>
           </div>
           <div className="profile-row">
-            <span className="avatar">{accountInitials}</span>
+            <span className="avatar">{activeAccountInitials}</span>
             <span className="profile-info">
-              <strong>{accountName}</strong>
-              <small>{accountWorkspace}</small>
+              <strong>{activeAccountName}</strong>
+              <small>{activeWorkspaceLabel}</small>
             </span>
             <button className="icon-btn" title="Settings" aria-label="Open settings" onClick={() => navigateTo('/settings')}>
               <Icon name="settings" size={17} />
@@ -1073,7 +1292,7 @@ function AppRoutes() {
             <Icon name="menu" />
           </button>
           <div className="breadcrumb">
-            {accountWorkspace} <Icon name="chevron" size={14} />
+            {activeWorkspaceLabel} <Icon name="chevron" size={14} />
             <strong>{pageTitle}</strong>
           </div>
           <div className="topbar-right">
@@ -1164,7 +1383,7 @@ function AppRoutes() {
                   setNotificationsOpen(false)
                 }}
               >
-                {accountInitials}
+                {activeAccountInitials}
                 <Icon name="chevronDown" size={13} />
               </button>
               {profileOpen && (
@@ -1172,10 +1391,10 @@ function AppRoutes() {
                   <button className="dropdown-dismiss" aria-label="Close profile menu" onClick={() => setProfileOpen(false)} />
                   <section className="topbar-popover profile-popover">
                     <div className="profile-popover-head">
-                      <span className="top-avatar">{accountInitials}</span>
+                      <span className="top-avatar">{activeAccountInitials}</span>
                       <span>
-                        <strong>{accountName}</strong>
-                        <small>{accountEmail}</small>
+                        <strong>{activeAccountName}</strong>
+                        <small>{activeAccountEmail}</small>
                       </span>
                     </div>
                     <button
@@ -1219,11 +1438,10 @@ function AppRoutes() {
                       className="profile-menu-item logout-menu-item"
                       onClick={() => {
                         setProfileOpen(false)
-                        if (authSession) void exitAuthenticatedSession()
-                        else setLogoutDialog(true)
+                        setLogoutDialog(true)
                       }}
                     >
-                      <Icon name="logout" size={16} /> {authSession ? 'Sign Out' : 'Exit Demo Workspace'}
+                      <Icon name="logout" size={16} /> Exit Demo Workspace
                     </button>
                   </section>
                 </>
@@ -1251,9 +1469,7 @@ function AppRoutes() {
                     navigateTo(path)
                   }}
                   openBrief={(id) => {
-                    setActiveBriefId(id)
-                    setApprovalStage(null)
-                    navigateTo('/create')
+                    void openBriefById(id)
                   }}
                   startNewBrief={startNewBrief}
                 />
@@ -1275,9 +1491,12 @@ function AppRoutes() {
                     analyze={analyze}
                     analyzing={analyzing}
                     analysisProgress={analysisProgress}
+                    analysisError={analysisError}
+                    clearAnalysisError={() => setAnalysisError('')}
                     setRequestExample={() => {
                       setTitle('Website Redesign')
                       setRequest(EXAMPLE_REQUEST)
+                      setAnalysisError('')
                     }}
                   />
                 ) : (
@@ -1289,9 +1508,15 @@ function AppRoutes() {
                     updateBrief={updateBrief}
                     listEditor={listEditor}
                     copyBrief={copyBrief}
+                    saveBriefChanges={saveActiveBrief}
+                    savingBrief={savingBrief}
+                    briefLoading={briefLoading}
                     confirmBrief={confirmBrief}
+                    approvingBrief={approvingBrief}
                     regenerateBrief={regenerateBrief}
+                    reanalyzing={reanalyzing}
                     createProject={() => createProject(true)}
+                    creatingProject={creatingProject}
                     approvalStage={approvalStage}
                     openWorkspace={() => {
                       const linkedProject = store.projects.find((p) => p.briefId === activeBrief.id || p.id === activeBrief.projectId)
@@ -1304,7 +1529,6 @@ function AppRoutes() {
                     setClientName={setClientName}
                     clientEmail={clientEmail}
                     setClientEmail={setClientEmail}
-                    toast={setToast}
                     goToBriefs={() => {
                       setApprovalStage(null)
                       navigateTo('/briefs')
@@ -1322,9 +1546,7 @@ function AppRoutes() {
                   search={search}
                   setSearch={setSearch}
                   openBrief={(id) => {
-                    setActiveBriefId(id)
-                    setApprovalStage(null)
-                    navigateTo('/create')
+                    void openBriefById(id)
                   }}
                   startNewBrief={startNewBrief}
                 />
@@ -1369,6 +1591,9 @@ function AppRoutes() {
                     editTaskTitle={editTaskTitle}
                     setEditTaskTitle={setEditTaskTitle}
                     updateTask={(id, changes) => updateTask(id, changes, currentProject.id)}
+                    deleteTask={(taskId) => {
+                      void deleteTask(currentProject.id, taskId)
+                    }}
                     sessionElapsed={shownSession}
                     totalElapsed={shownTotal}
                     totalSeconds={currentTotalSeconds}
@@ -1384,7 +1609,7 @@ function AppRoutes() {
                   />
                 ) : (
                   <EmptyState
-                    title="No projects yet"
+                    title={workspaceLoading ? 'Loading workspace...' : 'No projects yet'}
                     body="Approve a brief to launch your first FreelanceFlow workspace."
                     action="Create Brief"
                     onAction={startNewBrief}
@@ -1404,8 +1629,7 @@ function AppRoutes() {
                   onAddTask={addTask}
                   onUpdateTask={updateTask}
                   onDeleteTask={(projectId, taskId) => {
-                    const p = store.projects.find((item) => item.id === projectId)
-                    if (p) updateProjectById(projectId, { tasks: p.tasks.filter((t) => t.id !== taskId) })
+                    void deleteTask(projectId, taskId)
                   }}
                   openProject={(projectId) => {
                     setActiveProjectId(projectId)
@@ -1421,13 +1645,44 @@ function AppRoutes() {
               element={
                 <ClientsPage
                   projects={store.projects}
-                  realClients={realClients}
+                  backendClients={isAuthenticated ? backendClients : undefined}
+                  isAuthenticated={isAuthenticated}
                   openProject={(projectId) => {
                     setActiveProjectId(projectId)
                     setWorkspaceTab('Client')
                     navigateTo('/projects/workspace')
                   }}
-                  onUpdateClient={(prevClientName, newName, newEmail) => {
+                  onCreateClient={async (name, email) => {
+                    try {
+                      const created = await createClientRecord({ name, email: email || null })
+                      setBackendClients((prev) => [created, ...prev])
+                      setToast('Client added.')
+                    } catch (error) {
+                      setToast(getApiErrorMessage(error, 'Unable to create client.'))
+                    }
+                  }}
+                  onUpdateClient={async (prevClientName, newName, newEmail, clientId) => {
+                    if (isAuthenticated && clientId) {
+                      try {
+                        const updated = await updateClientRecord(clientId, {
+                          name: newName || prevClientName,
+                          email: newEmail || null,
+                        })
+                        setBackendClients((prev) => prev.map((c) => (c.id === clientId ? updated : c)))
+                        setStore((prev) => ({
+                          ...prev,
+                          projects: prev.projects.map((p) =>
+                            p.clientId === clientId
+                              ? { ...p, client: updated.name, email: updated.email ?? '' }
+                              : p,
+                          ),
+                        }))
+                        setToast('Client contact updated.')
+                      } catch (error) {
+                        setToast(getApiErrorMessage(error, 'Unable to update client.'))
+                      }
+                      return
+                    }
                     setStore((prev) => ({
                       ...prev,
                       projects: prev.projects.map((p) =>
@@ -1508,6 +1763,7 @@ function AppRoutes() {
                     setToast('Demo Workspace restored to initial sample records.')
                   }}
                   onClearWorkspace={() => {
+                    clearStoredBackendBriefIds()
                     setStore({ briefs: [], projects: [], activities: [] })
                     setActiveProjectId('')
                     setActiveBriefId('')
@@ -1675,14 +1931,14 @@ function AppRoutes() {
   )
 }
 
-function CircularScore({ score, size = 76, stroke = 6, label = '/ 100' }: { score: number; size?: number; stroke?: number; label?: string }) {
+function CircularScore({ score, size = 76, stroke = 6, label = '/ 100', showPercent = false }: { score: number; size?: number; stroke?: number; label?: string; showPercent?: boolean }) {
   const radius = (size - stroke) / 2
   const circumference = 2 * Math.PI * radius
   const clamped = Math.max(0, Math.min(100, score))
   const offset = circumference - (clamped / 100) * circumference
   return (
     <div className="score-ring" style={{ width: size, height: size }}>
-      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-label={`Completeness score ${clamped} out of 100`}>
+      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-label={`Completeness score ${clamped}${showPercent ? '%' : ' out of 100'}`}>
         <circle className="score-ring-track" cx={size / 2} cy={size / 2} r={radius} strokeWidth={stroke} />
         <circle
           className="score-ring-fill"
@@ -1696,7 +1952,7 @@ function CircularScore({ score, size = 76, stroke = 6, label = '/ 100' }: { scor
         />
       </svg>
       <div className="score-ring-label">
-        <strong>{clamped}</strong>
+        <strong>{clamped}{showPercent ? '%' : ''}</strong>
         {label && <span>{label}</span>}
       </div>
     </div>
@@ -1755,10 +2011,10 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
             BRIEFFLOW · AI-POWERED REQUIREMENT INTELLIGENCE
           </span>
           <h1>
-            From vague client request to <span>managed project.</span>
+            From client request to <span>project execution.</span>
           </h1>
           <p>
-            BriefReady turns unclear client requests into structured, approval-ready briefs. Once approved, FreelanceFlow turns them into tasks, timelines, time tracking, and invoices.
+            BriefFlow turns vague client requests into structured, approved briefs and then carries them into FreelanceFlow for project execution.
           </p>
           <div className="hero-buttons">
             <button className="btn btn-primary btn-large" onClick={() => navigateTo('/auth?mode=login')}>
@@ -1768,14 +2024,14 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
               See How It Works <Icon name="arrow" size={16} />
             </a>
           </div>
-          <div className="hero-flow-strip" aria-label="BriefFlow core workflow">
-            <span>Client Request</span>
-            <span className="flow-sep">→</span>
-            <span className="flow-tag-ai">BriefReady AI</span>
-            <span className="flow-sep">→</span>
-            <span>Approved Brief</span>
-            <span className="flow-sep">→</span>
-            <span>FreelanceFlow</span>
+          <div className="hero-flow-strip" aria-label="BriefFlow core capabilities">
+            <span>AI Requirement Analysis</span>
+            <span className="flow-sep">·</span>
+            <span className="flow-tag-ai">Scope Clarification</span>
+            <span className="flow-sep">·</span>
+            <span>Approved Briefs</span>
+            <span className="flow-sep">·</span>
+            <span>Project Execution</span>
           </div>
         </div>
 
@@ -1886,11 +2142,11 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
             <Icon name="arrow" size={14} />
             <span className="workflow-chip workflow-chip-ai">BriefReady AI</span>
             <Icon name="arrow" size={14} />
-            <span className="workflow-chip">Approve Brief</span>
+            <span className="workflow-chip">Review &amp; Approve</span>
             <Icon name="arrow" size={14} />
             <span className="workflow-chip">FreelanceFlow</span>
             <Icon name="arrow" size={14} />
-            <span className="workflow-chip">Tasks · Time · Invoices</span>
+            <span className="workflow-chip">Tasks • Timeline • Time • Invoices</span>
           </div>
         </div>
         <div className="steps-grid">
@@ -1985,7 +2241,7 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
                 <strong>Deliverables</strong>
                 <span>Ready for FreelanceFlow tasks</span>
               </li>
-              <li className="res-purple">
+              <li className="res-coral">
                 <span className="list-ai">
                   <Icon name="message" size={12} />
                 </span>
@@ -2025,10 +2281,10 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
               </div>
             </div>
             <div className="ai-showcase-score-box">
-              <CircularScore score={92} size={68} stroke={6} />
+              <CircularScore score={92} size={60} stroke={5} label="" showPercent />
               <div>
                 <strong>Brief completeness</strong>
-                <small>Ready for Review</small>
+                <small>Ready for review</small>
               </div>
             </div>
           </div>
@@ -2091,6 +2347,21 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
                 <span>• Contact Form</span>
                 <span>• Mobile QA</span>
               </div>
+            </div>
+          </div>
+
+          <div className="ai-questions-box">
+            <div className="ai-mini-head">
+              <span className="ai-mini-icon tone-neutral-icon">
+                <Icon name="message" size={15} />
+              </span>
+              <strong>Client Questions</strong>
+              <span className="ai-count-pill neutral-pill">3 open questions</span>
+            </div>
+            <div className="ai-questions-row">
+              <span>01. Can Demo Client share final copy and photography before Jan 05?</span>
+              <span>02. Should online catalog support checkout or inquiry only?</span>
+              <span>03. Who owns hosting credentials for launch?</span>
             </div>
           </div>
         </div>
@@ -2255,20 +2526,22 @@ function BriefStepper({ step }: { step: 1 | 2 | 3 | 4 }) {
     { num: '01', label: 'Request' },
     { num: '02', label: 'AI Analysis' },
     { num: '03', label: 'Review' },
-    { num: '04', label: 'Launch Project' },
+    { num: '04', label: 'Create Project' },
   ]
   return (
-    <nav className="brief-stepper" aria-label="BriefFlow workflow progress">
+    <nav className="brief-stepper" aria-label="BriefReady workflow progress">
       {steps.map((item, idx) => {
         const index = idx + 1
         const state = index < step ? 'step-done' : index === step ? 'step-active' : 'step-upcoming'
         return (
           <div className="stepper-unit" key={item.num}>
-            <div className={`stepper-pill ${state}`}>
+            <div className={`stepper-pill ${state}`} aria-current={index === step ? 'step' : undefined}>
               <span className="stepper-num">{index < step ? <Icon name="check" size={12} /> : item.num}</span>
-              <span>{item.label}</span>
+              <span className="stepper-label">{item.label}</span>
             </div>
-            {idx < steps.length - 1 && <span className={`stepper-connector ${index < step ? 'connector-done' : ''}`} aria-hidden="true" />}
+            {idx < steps.length - 1 && (
+              <span className={`stepper-connector ${index < step ? 'connector-done' : ''}`} aria-hidden="true" />
+            )}
           </div>
         )
       })}
@@ -2282,14 +2555,12 @@ function AuthPage({
   toggleTheme,
   navigateTo,
   onEnterDemo,
-  onAuthenticated,
 }: {
   mode: 'login' | 'signup'
   theme: 'dark' | 'light'
   toggleTheme: () => void
   navigateTo: (path: string) => void
   onEnterDemo: () => void
-  onAuthenticated: (session: Session) => void
 }) {
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
@@ -2301,17 +2572,42 @@ function AuthPage({
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
+    if (!isSupabaseConfigured || !supabase) {
+      setMessage('Workspace account sign-in requires a connected authentication provider. Click Explore Demo Workspace above to enter immediately.')
+      return
+    }
+    if (submitting) return
     setSubmitting(true)
     setMessage('')
     try {
       if (signup) {
-        await supabaseAuth.signUp(email, password, name)
-        setMessage('Account created. Check your email for verification before signing in.')
+        const { data, error } = await supabase.auth.signUp({
+          email: email.trim(),
+          password,
+          options: name.trim() ? { data: { full_name: name.trim() } } : undefined,
+        })
+        if (error) {
+          setMessage(error.message || 'Unable to create account.')
+          return
+        }
+        if (data.session) {
+          navigateTo('/dashboard')
+        } else {
+          setMessage('Account created. Check your email to confirm your address before signing in.')
+        }
       } else {
-        onAuthenticated(await supabaseAuth.signIn(email, password))
+        const { error } = await supabase.auth.signInWithPassword({
+          email: email.trim(),
+          password,
+        })
+        if (error) {
+          setMessage(error.message || 'Invalid email or password.')
+          return
+        }
+        navigateTo('/dashboard')
       }
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Unable to authenticate.')
+    } catch {
+      setMessage('Unable to reach the authentication service. Please try again.')
     } finally {
       setSubmitting(false)
     }
@@ -2467,8 +2763,8 @@ function AuthPage({
                 {DEMO_ACCOUNT.name} · {DEMO_ACCOUNT.workspace} · {DEMO_ACCOUNT.email}
               </small>
             </div>
-            <button type="button" className="btn demo-try-btn" onClick={onEnterDemo}>
-              Try Demo <Icon name="arrow" size={14} />
+            <button type="button" className="btn btn-primary demo-try-btn" onClick={onEnterDemo}>
+              Explore Demo Workspace <Icon name="arrow" size={15} />
             </button>
           </div>
 
@@ -2540,49 +2836,20 @@ function AuthPage({
               </p>
             )}
 
-            <button type="submit" className="btn btn-primary auth-submit" disabled={submitting}>
-              {submitting ? 'Please wait...' : signup ? 'Create account' : 'Sign in'} <Icon name="arrow" size={16} />
+            <button type="submit" className="btn btn-white auth-submit" disabled={submitting}>
+              {submitting ? (signup ? 'Creating account...' : 'Signing in...') : (signup ? 'Create account' : 'Sign in')} <Icon name="arrow" size={16} />
             </button>
 
             {!signup && (
               <button
                 type="button"
                 className="forgot-link"
-                onClick={() => setMessage('Password recovery requires a connected authentication provider. Click Try Demo above to explore Demo Workspace.')}
+                onClick={() => setMessage('Password recovery requires a connected authentication provider. Click Explore Demo Workspace above to enter immediately.')}
               >
                 Forgot password?
               </button>
             )}
           </form>
-
-          <div className="social-auth-row">
-            <button
-              type="button"
-              className="social-auth-btn"
-              onClick={() => setMessage('Google sign-in requires a connected authentication provider. Click Try Demo above to explore Demo Workspace.')}
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
-                <path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5a5.6 5.6 0 0 1-2.4 3.7v3h3.9c2.3-2.1 3.5-5.2 3.5-8.9z" />
-                <path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.2 0-5.8-2.1-6.8-5H1.2v3.1A12 12 0 0 0 12 24z" />
-                <path fill="#FBBC05" d="M5.2 14.3a7.2 7.2 0 0 1 0-4.6V6.6H1.2a12 12 0 0 0 0 10.8l4-3.1z" />
-                <path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4C17.9 1.2 15.2 0 12 0A12 12 0 0 0 1.2 6.6l4 3.1c1-2.9 3.6-4.9 6.8-4.9z" />
-              </svg>
-              Sign in with Google
-            </button>
-            <button
-              type="button"
-              className="social-auth-btn"
-              onClick={() => setMessage('Microsoft sign-in requires a connected authentication provider. Click Try Demo above to explore Demo Workspace.')}
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true">
-                <rect x="2" y="2" width="9" height="9" fill="#F25022" />
-                <rect x="13" y="2" width="9" height="9" fill="#7FBA00" />
-                <rect x="2" y="13" width="9" height="9" fill="#00A4EF" />
-                <rect x="13" y="13" width="9" height="9" fill="#FFB900" />
-              </svg>
-              Sign in with Microsoft
-            </button>
-          </div>
 
           <div className="auth-signup-row">
             {signup ? (
@@ -2636,7 +2903,12 @@ function DashboardPage({
   const pendingBrief = briefs.find((b) => b.status === 'Draft')
   const unclearCount = pendingBrief ? pendingBrief.unclear.length + pendingBrief.missing.length : 0
   const primaryProject = projects[0]
-  const primaryHealth = primaryProject ? getProjectHealth(primaryProject, currentDate) : null
+  const totalOpenTasks = projects.reduce((sum, p) => sum + p.tasks.filter((t) => t.status !== 'Completed').length, 0)
+  const convertedBriefCount = briefs.filter((b) => {
+    const stage = getBriefLifecycle(b, projects)
+    return stage === 'Project Created' || stage === 'Approved'
+  }).length
+  const pendingBriefCount = briefs.length - convertedBriefCount
 
   const deadlineEntries = [
     ...projects.flatMap((p) => [
@@ -2689,36 +2961,38 @@ function DashboardPage({
       case 'clarification':
         return { icon: 'alert', tone: 'activity-amber' }
       case 'invoice':
-        return { icon: 'currency', tone: 'activity-lavender' }
+        return { icon: 'currency', tone: 'activity-coral' }
       case 'time':
-        return { icon: 'clock', tone: 'activity-lavender' }
+        return { icon: 'clock', tone: 'activity-coral' }
       default:
-        return { icon: 'arrow', tone: 'activity-lavender' }
+        return { icon: 'arrow', tone: 'activity-coral' }
     }
   }
 
   return (
-    <>
-      <div className="page-heading heading-row">
-        <div>
-          <span className="eyebrow">BRIEFFLOW · {DEMO_ACCOUNT.workspace.toUpperCase()}</span>
-          <h1>
-            Good morning, creator <span className="wave">✦</span>
-          </h1>
+    <div className="dashboard-view">
+      <div className="dash-header heading-row">
+        <div className="dash-header-copy">
+          <div className="dash-greeting-row">
+            <h1>Good morning, {DEMO_ACCOUNT.name}</h1>
+            <span className="dash-brand-badge" aria-hidden="true" title="BriefFlow AI Workspace">
+              <Icon name="spark" size={14} />
+            </span>
+          </div>
           <p>Turn client requests into approved briefs and manage every project in one workspace.</p>
         </div>
-        <button className="btn btn-primary btn-large" onClick={startNewBrief}>
-          Create New Brief <Icon name="arrow" size={16} />
+        <button className="btn btn-primary dash-primary-cta" onClick={startNewBrief}>
+          Create New Brief <Icon name="arrow" size={15} />
         </button>
       </div>
 
       <div className="kpi-grid">
         {kpis.map((kpi, index) => (
-          <article className={`kpi-card reveal-on-scroll stagger-${(index % 3) + 1}`} key={kpi.label}>
+          <article className={`kpi-card kpi-card-${kpi.tone} reveal-on-scroll stagger-${(index % 3) + 1}`} key={kpi.label}>
             <div className="kpi-top">
               <span className="kpi-label">{kpi.label}</span>
               <span className={`stat-icon ${kpi.tone}`}>
-                <Icon name={kpi.icon} size={17} />
+                <Icon name={kpi.icon} size={16} />
               </span>
             </div>
             <strong className={`kpi-value kpi-${kpi.tone}`}>{kpi.value}</strong>
@@ -2727,22 +3001,34 @@ function DashboardPage({
         ))}
       </div>
 
-      <section className="ai-insight-banner reveal-on-scroll">
+      <section className="ai-insight-banner reveal-on-scroll" aria-label="AI Insight">
         <div className="ai-insight-left">
-          <span className="ai-insight-icon">
-            <Icon name="spark" size={19} />
+          <span className="ai-insight-icon" aria-hidden="true">
+            <Icon name="spark" size={18} />
           </span>
-          <div>
-            <span className="ai-insight-tag">✨ AI Insight</span>
-            <strong>
-              {pendingBrief
-                ? `${unclearCount} unclear or missing items flagged in “${pendingBrief.title}” before kickoff.`
-                : 'Ready to analyze your next client request and flag unclear scope before kickoff.'}
+          <div className="ai-insight-copy">
+            <div className="ai-insight-eyebrow">
+              <span>AI INSIGHT</span>
+              {pendingBrief && unclearCount > 0 && <span className="ai-insight-pill">Needs attention</span>}
+            </div>
+            <strong className="ai-insight-headline">
+              {pendingBrief ? (
+                <>
+                  <span className="ai-insight-bolt" aria-hidden="true">
+                    <Icon name="bolt" size={14} />
+                  </span>
+                  <span>
+                    {unclearCount} unclear or missing items detected in &ldquo;{pendingBrief.title}&rdquo;
+                  </span>
+                </>
+              ) : (
+                <span>Ready to analyze your next client request and flag scope gaps before kickoff.</span>
+              )}
             </strong>
           </div>
         </div>
         <button
-          className="btn btn-primary"
+          className="btn btn-primary ai-insight-cta"
           onClick={() => (pendingBrief ? openBrief(pendingBrief.id) : startNewBrief())}
         >
           {pendingBrief ? 'Review Request' : 'Analyze Request'} <Icon name="arrow" size={15} />
@@ -2754,64 +3040,80 @@ function DashboardPage({
           <div className="panel-heading">
             <div>
               <h2>Recent Projects</h2>
-              <p>FreelanceFlow execution workspaces from approved briefs.</p>
+              <p>Active workspaces launched from approved briefs</p>
             </div>
             <button className="text-button" onClick={() => navigateTo('/projects')}>
-              All projects <Icon name="arrow" size={15} />
+              All projects <Icon name="arrow" size={14} />
             </button>
           </div>
           {projects.length ? (
-            <div className="dashboard-projects-list">
-              {projects.slice(0, 3).map((project) => {
-                const done = project.tasks.filter((t) => t.status === 'Completed').length
-                const pct = project.tasks.length ? Math.round((done / project.tasks.length) * 100) : 0
-                const health = getProjectHealth(project, currentDate)
-                const statusPillClass =
-                  health.tone === 'red' ? 'status-overdue' : health.tone === 'amber' ? 'status-draft' : 'status-confirmed'
-                return (
+            <>
+              <div className="dashboard-projects-list">
+                {projects.slice(0, 3).map((project) => {
+                  const done = project.tasks.filter((t) => t.status === 'Completed').length
+                  const pct = project.tasks.length ? Math.round((done / project.tasks.length) * 100) : 0
+                  const health = getProjectHealth(project, currentDate)
+                  const statusPillClass =
+                    health.tone === 'red' ? 'status-overdue' : health.tone === 'amber' ? 'status-draft' : 'status-confirmed'
+                  return (
+                    <button
+                      className="dash-project-card"
+                      key={project.id}
+                      onClick={() => navigateTo('/projects/workspace', project.id, 'Overview')}
+                    >
+                      <div className="dash-project-top">
+                        <div>
+                          <strong>{project.name}</strong>
+                          <small>{project.client}</small>
+                        </div>
+                        <span className={`status-pill ${statusPillClass}`}>
+                          <span />
+                          {health.status}
+                        </span>
+                      </div>
+                      <div className="dash-project-progress-row">
+                        <div className="progress-track">
+                          <i style={{ width: `${pct}%` }} />
+                        </div>
+                        <strong>{pct}%</strong>
+                      </div>
+                      <div className="dash-project-meta">
+                        <span>
+                          {done} / {project.tasks.length} tasks · {formatHoursCompact(project.seconds)} tracked
+                        </span>
+                        <span>
+                          {project.deadline ? `Due ${formatShortDate(project.deadline)}` : 'Flexible deadline'}
+                          {project.budgetTotal ? ` · ${formatCompactCurrency(project.budgetSpent ?? 0)} / ${formatCompactCurrency(project.budgetTotal)}` : ''}
+                        </span>
+                      </div>
+                    </button>
+                  )
+                })}
+              </div>
+              {primaryProject && (
+                <div className="panel-foot-bar">
+                  <span>
+                    {projects.length} active {projects.length === 1 ? 'workspace' : 'workspaces'} · {totalOpenTasks} open{' '}
+                    {totalOpenTasks === 1 ? 'task' : 'tasks'} remaining
+                  </span>
                   <button
-                    className="dash-project-card"
-                    key={project.id}
-                    onClick={() => navigateTo('/projects/workspace', project.id, 'Overview')}
+                    className="text-button"
+                    onClick={() => navigateTo('/projects/workspace', primaryProject.id, 'Overview')}
                   >
-                    <div className="dash-project-top">
-                      <div>
-                        <strong>{project.name}</strong>
-                        <small>{project.client}</small>
-                      </div>
-                      <span className={`status-pill ${statusPillClass}`}>
-                        <span />
-                        {health.status}
-                      </span>
-                    </div>
-                    <div className="dash-project-progress-row">
-                      <div className="progress-track">
-                        <i style={{ width: `${pct}%` }} />
-                      </div>
-                      <strong>{pct}%</strong>
-                    </div>
-                    <div className="dash-project-meta">
-                      <span>
-                        {done} / {project.tasks.length} tasks completed
-                      </span>
-                      <span>
-                        {project.deadline ? `Due ${formatShortDate(project.deadline)}` : 'Flexible deadline'}
-                        {project.budgetTotal ? ` · ${formatCompactCurrency(project.budgetSpent ?? 0)} / ${formatCompactCurrency(project.budgetTotal)}` : ''}
-                      </span>
-                    </div>
+                    Open workspace <Icon name="arrow" size={14} />
                   </button>
-                )
-              })}
-            </div>
+                </div>
+              )}
+            </>
           ) : (
             <div className="empty-inline">
               <span className="empty-icon">
                 <Icon name="folder" size={21} />
               </span>
-              <strong>No projects yet</strong>
-              <p>Approve a brief to launch your first FreelanceFlow workspace.</p>
+              <strong>Your next project starts with an approved brief.</strong>
+              <p>Create and approve a brief to launch your first FreelanceFlow workspace.</p>
               <button className="text-button" onClick={startNewBrief}>
-                Create Brief <Icon name="arrow" size={15} />
+                Create a Brief <Icon name="arrow" size={15} />
               </button>
             </div>
           )}
@@ -2820,80 +3122,25 @@ function DashboardPage({
         <section className="panel recent-panel reveal-on-scroll">
           <div className="panel-heading">
             <div>
-              <span className="eyebrow">PROJECT HEALTH</span>
-              <h2>{primaryProject ? primaryProject.name : 'Health overview'}</h2>
-            </div>
-            {primaryHealth && (
-              <span className={`status-pill ${primaryHealth.tone === 'red' ? 'status-overdue' : primaryHealth.tone === 'amber' ? 'status-draft' : 'status-confirmed'}`}>
-                <span />
-                {primaryHealth.status}
-              </span>
-            )}
-          </div>
-          {primaryProject ? (
-            <div className="dash-health-rows">
-              <div>
-                <span>Status</span>
-                <strong className={primaryHealth?.tone === 'green' ? 'text-green' : primaryHealth?.tone === 'red' ? 'text-red' : 'text-amber'}>
-                  {primaryHealth?.status}
-                </strong>
-              </div>
-              <div>
-                <span>Tasks</span>
-                <strong>
-                  {primaryProject.tasks.filter((t) => t.status === 'Completed').length} / {primaryProject.tasks.length}
-                </strong>
-              </div>
-              <div>
-                <span>Time</span>
-                <strong>{formatHoursCompact(primaryProject.seconds)}</strong>
-              </div>
-              <div>
-                <span>Deadline</span>
-                <strong>{formatShortDate(primaryProject.deadline)}</strong>
-              </div>
-              <div>
-                <span>Budget</span>
-                <strong>
-                  {primaryProject.budgetTotal
-                    ? `${formatCompactCurrency(primaryProject.budgetSpent ?? 0)} / ${formatCompactCurrency(primaryProject.budgetTotal)}`
-                    : 'Not set'}
-                </strong>
-              </div>
-            </div>
-          ) : (
-            <div className="empty-inline">
-              <span className="empty-icon">
-                <Icon name="shield" size={20} />
-              </span>
-              <strong>No active project health</strong>
-              <p>Health metrics appear automatically once a brief becomes a project.</p>
-            </div>
-          )}
-        </section>
-      </div>
-
-      <div className="dashboard-grid dashboard-lower-grid">
-        <section className="panel recent-panel reveal-on-scroll">
-          <div className="panel-heading">
-            <div>
               <h2>Upcoming Deadlines</h2>
-              <p>Briefs, deliverables, milestones, and invoices.</p>
+              <p>Deliverables, project milestones, and invoices</p>
             </div>
-            <span className="insight-icon">
-              <Icon name="calendar" size={17} />
+            <span className="insight-icon" aria-hidden="true">
+              <Icon name="calendar" size={16} />
             </span>
           </div>
           {deadlineEntries.length ? (
             <div className="deadline-list">
               {deadlineEntries.slice(0, 4).map((item) => (
-                <button className="project-row" key={item.id} onClick={item.onClick}>
-                  <span className="deadline-date-badge">{formatShortDate(item.deadline)}</span>
+                <button className="deadline-row" key={item.id} onClick={item.onClick}>
+                  <span className="deadline-date-badge">{formatShortDate(item.deadline).toUpperCase()}</span>
                   <span className="project-row-copy">
                     <strong>{item.title}</strong>
                     <small>{item.sub}</small>
                   </span>
-                  <Icon name="chevron" size={16} />
+                  <span className="row-chevron" aria-hidden="true">
+                    <Icon name="chevron" size={15} />
+                  </span>
                 </button>
               ))}
             </div>
@@ -2907,22 +3154,97 @@ function DashboardPage({
             </div>
           )}
         </section>
+      </div>
+
+      <div className="dashboard-grid dashboard-lower-grid">
+        <section className="panel recent-panel reveal-on-scroll">
+          <div className="panel-heading">
+            <div>
+              <h2>Recent Briefs</h2>
+              <p>BriefReady scope analysis &amp; approval status</p>
+            </div>
+            <button className="text-button" onClick={() => navigateTo('/briefs')}>
+              All briefs <Icon name="arrow" size={14} />
+            </button>
+          </div>
+          {briefs.length ? (
+            <>
+              <div className="brief-dash-list">
+                {briefs.slice(0, 4).map((brief) => {
+                  const lifecycle = getBriefLifecycle(brief, projects)
+                  const needsAttention = brief.status !== 'Confirmed' && brief.unclear.length + brief.missing.length > 0
+                  const label =
+                    lifecycle === 'Project Created'
+                      ? 'Converted'
+                      : lifecycle === 'Approved'
+                        ? 'Approved'
+                        : lifecycle === 'Draft'
+                          ? 'Draft'
+                          : 'Ready for Review'
+                  const badgeClass =
+                    label === 'Converted' || label === 'Approved'
+                      ? 'status-confirmed'
+                      : needsAttention
+                        ? 'status-draft'
+                        : 'status-progress'
+                  return (
+                    <button className="brief-dash-row" key={brief.id} onClick={() => openBrief(brief.id)}>
+                      <span className="project-monogram">{brief.title.slice(0, 1).toUpperCase()}</span>
+                      <span className="project-row-copy">
+                        <strong>{brief.title}</strong>
+                        <small>
+                          {brief.clientName || 'Demo Client'} · {computeCompleteness(brief)}% complete · {formatShortDate(brief.createdAt.slice(0, 10))}
+                        </small>
+                      </span>
+                      <span className={`status-pill status-pill-compact ${badgeClass}`}>
+                        <span />
+                        {label}
+                      </span>
+                      <span className="row-chevron" aria-hidden="true">
+                        <Icon name="chevron" size={15} />
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+              <div className="panel-foot-bar">
+                <span>
+                  {briefs.length} {briefs.length === 1 ? 'brief' : 'briefs'} · {convertedBriefCount} converted, {pendingBriefCount} pending review
+                </span>
+                <button className="text-button" onClick={startNewBrief}>
+                  New brief <Icon name="arrow" size={14} />
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="empty-inline">
+              <span className="empty-icon">
+                <Icon name="file" size={20} />
+              </span>
+              <strong>Your first brief is one request away.</strong>
+              <p>Paste a client message to generate a structured BriefReady plan.</p>
+              <button className="text-button" onClick={startNewBrief}>
+                Create a Brief <Icon name="arrow" size={15} />
+              </button>
+            </div>
+          )}
+        </section>
 
         <section className="panel activity-panel reveal-on-scroll">
           <div className="panel-heading">
             <div>
               <h2>Recent Activity</h2>
-              <p>End-to-end updates across BriefReady and FreelanceFlow.</p>
+              <p>Timeline across BriefReady and FreelanceFlow</p>
             </div>
           </div>
           {activities.length ? (
-            <div className="activity-list">
+            <div className="activity-timeline">
               {activities.slice(0, 6).map((item) => {
                 const meta = activityMeta(item.kind)
                 return (
                   <div className="activity-item" key={item.id}>
-                    <span className={`activity-dot ${meta.tone}`}>
-                      <Icon name={meta.icon} size={14} />
+                    <span className={`activity-dot ${meta.tone}`} aria-hidden="true">
+                      <Icon name={meta.icon} size={12} />
                     </span>
                     <div className="activity-body">
                       <div className="activity-title-row">
@@ -2946,7 +3268,7 @@ function DashboardPage({
           )}
         </section>
       </div>
-    </>
+    </div>
   )
 }
 
@@ -2962,8 +3284,11 @@ function CreatePage(props: {
   analyze: (event: FormEvent) => void
   analyzing: boolean
   analysisProgress: number
+  analysisError: string
+  clearAnalysisError: () => void
   setRequestExample: () => void
 }) {
+  const [formError, setFormError] = useState('')
   const stages = [
     'Extracting confirmed requirements',
     'Flagging unclear wording',
@@ -2971,93 +3296,216 @@ function CreatePage(props: {
     'Generating deliverables & client questions',
   ]
   const activeStage = Math.min(stages.length - 1, Math.floor(props.analysisProgress / 25))
+  const trimmedLen = props.request.trim().length
+  const isReady = trimmedLen >= 20
+  const displayedError = formError || props.analysisError
+
+  const handleSubmit = (event: FormEvent) => {
+    event.preventDefault()
+    if (props.analyzing) return
+    if (trimmedLen < 20) {
+      setFormError(
+        trimmedLen === 0
+          ? 'Paste a client message, email, or discovery note to start requirement analysis.'
+          : `Add a little more detail (${20 - trimmedLen} more characters needed) so BriefReady can separate confirmed scope from unclear items.`,
+      )
+      return
+    }
+    setFormError('')
+    props.clearAnalysisError()
+    props.analyze(event)
+  }
+
+  const handleLoadSample = () => {
+    setFormError('')
+    props.clearAnalysisError()
+    props.setRequestExample()
+  }
+
   return (
-    <>
-      <div className="page-heading">
-        <span className="eyebrow">BRIEFREADY · STEP 1 OF 4</span>
+    <div className="create-page-view">
+      <div className="create-header">
+        <div className="create-brand-eyebrow">
+          <Icon name="spark" size={13} />
+          <span>BriefReady</span>
+        </div>
         <h1>Turn a client request into a structured brief.</h1>
-        <p>Request → AI Analysis → Review &amp; Edit → Approve Brief → Launch FreelanceFlow Project.</p>
+        <p>
+          Paste the client&apos;s original message. BriefFlow separates confirmed requirements, unclear wording, missing
+          decisions, and deliverables before you approve the scope.
+        </p>
+        <div className="create-flow-strip" aria-label="BriefReady to FreelanceFlow process">
+          <span>Client Input</span>
+          <Icon name="arrow" size={12} />
+          <span className="flow-highlight">BriefReady AI</span>
+          <Icon name="arrow" size={12} />
+          <span>Structured Brief</span>
+          <Icon name="arrow" size={12} />
+          <span>Review &amp; Approve</span>
+          <Icon name="arrow" size={12} />
+          <span>FreelanceFlow</span>
+        </div>
       </div>
 
       <BriefStepper step={props.analyzing ? 2 : 1} />
 
       <div className="create-layout">
-        <form className="panel request-panel" onSubmit={props.analyze}>
+        <form className="panel request-panel" onSubmit={handleSubmit} noValidate>
           <div className="form-section-head">
-            <span className="form-step">01</span>
+            <span className="form-step" aria-hidden="true">01</span>
             <div>
-              <h2>Paste the client’s original request</h2>
-              <p>Drop in an email, chat thread, or call notes. BriefReady AI extracts scope without inventing facts.</p>
+              <h2>Client request</h2>
+              <p>Paste the original message exactly as the client sent it.</p>
             </div>
           </div>
-          <label className="field-label">
-            Project title <span>OPTIONAL</span>
-            <input value={props.title} onChange={(event) => props.setTitle(event.target.value)} placeholder="e.g. Website Redesign" />
-          </label>
-          <div className="form-fields">
-            <label className="field-label">
-              Category
-              <select value={props.category} onChange={(event) => props.setCategory(event.target.value)}>
+
+          <div className="form-fields-row">
+            <label className="field-label field-secondary" htmlFor="brief-title">
+              <span className="label-row">
+                Project title <span className="label-optional">Optional</span>
+              </span>
+              <input
+                id="brief-title"
+                value={props.title}
+                disabled={props.analyzing}
+                onChange={(event) => props.setTitle(event.target.value)}
+                placeholder="e.g. Website Redesign"
+              />
+            </label>
+            <label className="field-label field-secondary" htmlFor="brief-category">
+              <span className="label-row">Category</span>
+              <select
+                id="brief-category"
+                value={props.category}
+                disabled={props.analyzing}
+                onChange={(event) => props.setCategory(event.target.value)}
+              >
                 {['Website', 'Branding', 'Design', 'Development', 'Marketing', 'Writing', 'Other'].map((item) => (
                   <option key={item}>{item}</option>
                 ))}
               </select>
             </label>
-            <label className="field-label">
-              Target deadline <span>OPTIONAL</span>
-              <input type="date" value={props.deadline} onChange={(event) => props.setDeadline(event.target.value)} />
+            <label className="field-label field-secondary" htmlFor="brief-deadline">
+              <span className="label-row">
+                Deadline <span className="label-optional">Optional</span>
+              </span>
+              <input
+                id="brief-deadline"
+                type="date"
+                value={props.deadline}
+                disabled={props.analyzing}
+                onChange={(event) => props.setDeadline(event.target.value)}
+              />
             </label>
           </div>
-          <label className="field-label request-label">
-            Client’s original request <span className="required-label">REQUIRED</span>
-          </label>
-          <div className="request-box">
-            <textarea
-              value={props.request}
-              onChange={(event) => props.setRequest(event.target.value)}
-              placeholder="Paste an email, message, or discovery notes from your client..."
-              aria-label="Client's original request"
-              required
-              minLength={20}
-            />
-            <div className="request-bottom">
-              <span>
-                {props.request.length} characters <span>·</span> Original wording stays preserved
+
+          <div className="request-field-group">
+            <label className="field-label request-label" htmlFor="brief-request">
+              <span className="label-row">
+                Client&apos;s original request <span className="required-label">Required</span>
               </span>
-              <button type="button" className="text-button" onClick={props.setRequestExample}>
-                <Icon name="spark" size={15} /> Load sample request
-              </button>
+              <span className="field-support">
+                Paste the exact message, email, or discovery notes from your client.
+              </span>
+            </label>
+            <div className={`request-box ${props.request.trim().length > 0 ? 'has-value' : ''} ${formError ? 'has-error' : ''}`}>
+              <textarea
+                id="brief-request"
+                value={props.request}
+                disabled={props.analyzing}
+                onChange={(event) => {
+                  props.setRequest(event.target.value)
+                  if (formError && event.target.value.trim().length >= 20) setFormError('')
+                  if (props.analysisError) props.clearAnalysisError()
+                }}
+                placeholder="Paste an email, chat message, or discovery note from your client..."
+                aria-required="true"
+                aria-invalid={Boolean(displayedError)}
+                aria-describedby={displayedError ? 'brief-request-error' : 'brief-request-meta'}
+                rows={6}
+              />
+              <div className="request-bottom" id="brief-request-meta">
+                <span className="request-char-meta">
+                  <strong>{props.request.length}</strong> characters
+                  <span className="meta-sep" aria-hidden="true">·</span>
+                  Original wording stays preserved
+                </span>
+                <button
+                  type="button"
+                  className="sample-request-btn"
+                  disabled={props.analyzing}
+                  onClick={handleLoadSample}
+                >
+                  Try a sample request <Icon name="arrow" size={13} />
+                </button>
+              </div>
             </div>
           </div>
-          <div className="privacy-note">
-            <span>
-              <Icon name="spark" size={16} />
+
+          {displayedError && (
+            <div className="create-error-banner" role="alert" id="brief-request-error">
+              <span className="create-error-icon" aria-hidden="true">
+                <Icon name="alert" size={16} />
+              </span>
+              <div className="create-error-copy">
+                <strong>We couldn&apos;t analyze this request.</strong>
+                <p>{displayedError}</p>
+              </div>
+              <button type="button" className="create-error-action" onClick={handleLoadSample}>
+                Try sample request →
+              </button>
+            </div>
+          )}
+
+          <div className="ai-callout">
+            <span className="ai-callout-icon" aria-hidden="true">
+              <Icon name="spark" size={15} />
             </span>
-            <p>
-              <strong>AI-powered analysis</strong> Your request will be structured into an actionable project brief ready to launch into FreelanceFlow.
-            </p>
+            <div className="ai-callout-copy">
+              <div className="ai-callout-head">
+                <strong>BriefReady AI</strong>
+                <span className="ai-ready-tag">AI READY</span>
+              </div>
+              <p>
+                Turns your raw client message into structured requirements.{' '}
+                <strong className="ai-callout-emphasis">
+                  Confirmed facts stay separate from unclear wording and missing decisions.
+                </strong>
+              </p>
+            </div>
           </div>
-          <button type="submit" disabled={props.analyzing} className="btn btn-primary btn-large analyze-button">
+
+          <button
+            type="submit"
+            disabled={!isReady || props.analyzing}
+            className={`btn btn-primary analyze-button ${props.analyzing ? 'is-analyzing' : ''}`}
+          >
             {props.analyzing ? (
               <>
-                <span className="spinner" />
-                BriefReady AI is analyzing…
+                <span className="spinner" aria-hidden="true" />
+                Analyzing request...
               </>
             ) : (
               <>
-                <Icon name="spark" size={17} /> Analyze Request <Icon name="arrow" size={16} />
+                <Icon name="spark" size={16} /> Analyze Brief <Icon name="arrow" size={16} />
               </>
             )}
           </button>
 
+          {!props.analyzing && !displayedError && (
+            <p className={`analyze-hint ${isReady ? 'is-ready' : ''}`}>
+              {isReady ? 'Ready to analyze your request.' : 'Add a client request to start the analysis.'}
+            </p>
+          )}
+
           {props.analyzing && (
             <div className="analysis-progress-card" role="status" aria-live="polite">
               <div className="analysis-progress-title">
-                <span className="analysis-spark-pulse">
-                  <Icon name="spark" size={18} />
+                <span className="analysis-spark-pulse" aria-hidden="true">
+                  <Icon name="spark" size={17} />
                 </span>
                 <div>
-                  <strong>BriefReady AI is analyzing your request...</strong>
+                  <strong>Analyzing your request...</strong>
                   <small>Separating confirmed facts from unclear items and missing decisions</small>
                 </div>
                 <span className="analysis-pct">{props.analysisProgress}%</span>
@@ -3080,40 +3528,56 @@ function CreatePage(props: {
           )}
         </form>
 
-        <aside className="create-aside">
-          <div className="aside-tip">
-            <span className="aside-tip-icon">
-              <Icon name="spark" size={19} />
+        <aside className="create-aside" aria-label="Why BriefReady">
+          <div className="why-briefready-card">
+            <span className="eyebrow">WHY BRIEFREADY?</span>
+            <ol className="why-list">
+              <li>
+                <span className="why-num">01</span>
+                <div>
+                  <strong>Understand</strong>
+                  <p>AI extracts what the client explicitly requested.</p>
+                </div>
+              </li>
+              <li>
+                <span className="why-num">02</span>
+                <div>
+                  <strong>Clarify</strong>
+                  <p>Unclear requirements and missing decisions are flagged.</p>
+                </div>
+              </li>
+              <li>
+                <span className="why-num">03</span>
+                <div>
+                  <strong>Execute</strong>
+                  <p>Approved deliverables become FreelanceFlow tasks.</p>
+                </div>
+              </li>
+            </ol>
+          </div>
+
+          <div className="no-assumptions-card">
+            <span className="no-assumptions-icon" aria-hidden="true">
+              <Icon name="shield" size={15} />
             </span>
-            <span className="eyebrow">HOW BRIEFFLOW CONNECTS</span>
-            <h3>An approved brief becomes your project workspace.</h3>
-            <p>BriefReady highlights gaps first so you never kick off with hidden assumptions—then FreelanceFlow converts deliverables into tasks.</p>
-            <div className="aside-example">
-              <span className="example-quote">“</span>
-              <span>Request → AI Brief → Approve → FreelanceFlow Project</span>
+            <div>
+              <span className="no-assumptions-label">NO ASSUMPTIONS</span>
+              <p>BriefFlow never presents unclear client wording as confirmed scope.</p>
             </div>
           </div>
-          <div className="aside-step">
-            <span className="aside-step-icon">
-              <Icon name="check" size={17} />
-            </span>
-            <span>
-              <strong>Confirmed vs. Unclear</strong>
-              <small>Assumptions are never presented as confirmed scope.</small>
-            </span>
-          </div>
-          <div className="aside-step">
-            <span className="aside-step-icon amber">
-              <Icon name="alert" size={17} />
-            </span>
-            <span>
-              <strong>Ready for execution</strong>
-              <small>Deliverables automatically seed your FreelanceFlow task list.</small>
-            </span>
+
+          <div className="aside-workflow-note">
+            <span className="aside-workflow-label">OUTPUT</span>
+            <div className="aside-workflow-tags">
+              <span>Confirmed scope</span>
+              <span>Client questions</span>
+              <span>Deliverables</span>
+              <span>Tasks</span>
+            </div>
           </div>
         </aside>
       </div>
-    </>
+    </div>
   )
 }
 
@@ -3125,16 +3589,21 @@ function BriefPage(props: {
   updateBrief: (id: string, changes: Partial<Brief>) => void
   listEditor: (label: string, values: string[], field: 'confirmed' | 'unclear' | 'missing' | 'deliverables' | 'questions') => ReactNode
   copyBrief: () => void
+  saveBriefChanges: () => void
+  savingBrief: boolean
+  briefLoading: boolean
   confirmBrief: () => void
+  approvingBrief: boolean
   regenerateBrief: () => void
+  reanalyzing: boolean
   createProject: () => void
+  creatingProject: boolean
   approvalStage: number | null
   openWorkspace: () => void
   clientName: string
   setClientName: (value: string) => void
   clientEmail: string
   setClientEmail: (value: string) => void
-  toast: (message: string) => void
   goToBriefs: () => void
 }) {
   const { brief, projects, approvalStage } = props
@@ -3168,7 +3637,7 @@ function BriefPage(props: {
         </div>
         <span className={`status-pill ${brief.status === 'Confirmed' ? 'status-confirmed' : 'status-draft'}`}>
           <span />
-          {lifecycle}
+          {props.briefLoading ? 'Syncing...' : lifecycle}
         </span>
       </div>
 
@@ -3223,8 +3692,8 @@ function BriefPage(props: {
               <p>Your requirements are ready to become a FreelanceFlow project workspace.</p>
             </div>
           </div>
-          <button className="btn btn-primary btn-large" onClick={props.createProject}>
-            Create FreelanceFlow Project <Icon name="arrow" size={16} />
+          <button className="btn btn-primary btn-large" disabled={props.creatingProject} onClick={props.createProject}>
+            {props.creatingProject ? 'Creating Project...' : 'Create FreelanceFlow Project'} <Icon name="arrow" size={16} />
           </button>
         </section>
       )}
@@ -3248,15 +3717,15 @@ function BriefPage(props: {
 
       <section className="panel brief-milestone-card">
         <div className="brief-milestone-left">
-          <CircularScore score={completeness} size={78} stroke={7} />
+          <CircularScore score={completeness} size={64} stroke={6} label="" showPercent />
           <div>
             <span className="eyebrow">{brief.status === 'Confirmed' ? 'BRIEFREADY · APPROVED' : 'BRIEFREADY · AI ANALYZED'}</span>
-            <h2>Brief Clarity: {completeness}%</h2>
+            <h2>Brief completeness · {brief.status === 'Confirmed' ? 'Approved' : 'Ready for review'}</h2>
             <div className="milestone-counts">
               <span className="count-pill tone-green">✓ {brief.confirmed.length} Confirmed</span>
               <span className="count-pill tone-yellow">⚠ {brief.unclear.length} Unclear</span>
               <span className="count-pill tone-red">✕ {brief.missing.length} Missing</span>
-              <span className="count-pill tone-purple">{brief.deliverables.length} Deliverables</span>
+              <span className="count-pill tone-coral">{brief.deliverables.length} Deliverables</span>
             </div>
           </div>
         </div>
@@ -3265,12 +3734,12 @@ function BriefPage(props: {
             <Icon name="edit" size={15} /> {props.editing ? 'Preview Brief' : 'Edit Brief'}
           </button>
           {brief.status !== 'Confirmed' ? (
-            <button className="btn btn-primary" onClick={props.confirmBrief}>
-              <Icon name="check" size={15} /> Approve Brief
+            <button className="btn btn-primary" disabled={props.approvingBrief} onClick={props.confirmBrief}>
+              <Icon name="check" size={15} /> {props.approvingBrief ? 'Approving...' : 'Approve Brief'}
             </button>
           ) : !hasProject ? (
-            <button className="btn btn-primary" onClick={props.createProject}>
-              Launch FreelanceFlow Project <Icon name="arrow" size={16} />
+            <button className="btn btn-primary" disabled={props.creatingProject} onClick={props.createProject}>
+              {props.creatingProject ? 'Launching...' : 'Launch FreelanceFlow Project'} <Icon name="arrow" size={16} />
             </button>
           ) : (
             <button className="btn btn-primary" onClick={props.openWorkspace}>
@@ -3303,22 +3772,24 @@ function BriefPage(props: {
             {props.listEditor('Client Questions', brief.questions, 'questions')}
           </div>
           <label className="field-label">
-            Original client request
+            Original client request{brief.isBackendSynced ? ' (preserved)' : ''}
             <textarea
               className="original-edit"
+              readOnly={Boolean(brief.isBackendSynced)}
               value={brief.original}
-              onChange={(event) => props.updateBrief(brief.id, { original: event.target.value })}
+              onChange={(event) => {
+                if (brief.isBackendSynced) return
+                props.updateBrief(brief.id, { original: event.target.value })
+              }}
             />
           </label>
           <div className="editor-footer">
             <button
               className="btn btn-primary"
-              onClick={() => {
-                props.setEditing(false)
-                props.toast('Brief changes saved.')
-              }}
+              disabled={props.savingBrief}
+              onClick={props.saveBriefChanges}
             >
-              <Icon name="check" size={16} /> Save changes
+              <Icon name="check" size={16} /> {props.savingBrief ? 'Saving...' : 'Save changes'}
             </button>
           </div>
         </div>
@@ -3459,8 +3930,8 @@ function BriefPage(props: {
               <button className="btn btn-white" onClick={() => props.setEditing(true)}>
                 <Icon name="edit" size={15} /> Edit
               </button>
-              <button className="btn btn-white" onClick={props.regenerateBrief}>
-                <Icon name="refresh" size={15} /> Re-analyze
+              <button className="btn btn-white" disabled={props.reanalyzing} onClick={props.regenerateBrief}>
+                <Icon name="refresh" size={15} /> {props.reanalyzing ? 'Analyzing...' : 'Re-analyze'}
               </button>
               <button className="btn btn-white" onClick={props.copyBrief}>
                 <Icon name="copy" size={15} /> Copy
@@ -3580,8 +4051,16 @@ function BriefsPage({
           {briefs.map((brief) => {
             const lifecycle = getBriefLifecycle(brief, projects)
             const stageIdx = lifecycleStages.indexOf(lifecycle)
+            const displayStatus =
+              lifecycle === 'Project Created'
+                ? 'Converted'
+                : lifecycle === 'Approved'
+                  ? 'Approved'
+                  : lifecycle === 'Draft'
+                    ? 'Draft'
+                    : 'Ready for Review'
             const statusClass =
-              lifecycle === 'Project Created' || lifecycle === 'Approved' ? 'status-confirmed' : 'status-draft'
+              displayStatus === 'Converted' || displayStatus === 'Approved' ? 'status-confirmed' : 'status-draft'
             return (
               <button className="brief-list-card" key={brief.id} onClick={() => openBrief(brief.id)}>
                 <div className="brief-list-card-head">
@@ -3591,7 +4070,7 @@ function BriefsPage({
                   </div>
                   <span className={`status-pill ${statusClass}`}>
                     <span />
-                    {lifecycle === 'Analyzed' ? 'AI Analyzed' : lifecycle}
+                    {displayStatus}
                   </span>
                 </div>
 
@@ -3613,9 +4092,11 @@ function BriefsPage({
 
                 <div className="brief-list-card-foot">
                   <span>
-                    {brief.category} · {computeCompleteness(brief)}% clarity {brief.deadline ? `· Due ${formatShortDate(brief.deadline)}` : ''}
+                    {computeCompleteness(brief)}% completeness · Created {new Date(brief.createdAt).toLocaleDateString()}
                   </span>
-                  <Icon name="arrow" size={16} />
+                  <span className="open-link">
+                    {displayStatus === 'Converted' ? 'Open Brief' : 'Review Brief'} <Icon name="arrow" size={15} />
+                  </span>
                 </div>
               </button>
             )
@@ -3623,13 +4104,13 @@ function BriefsPage({
         </div>
       ) : (
         <EmptyState
-          title={search ? 'No matching briefs' : 'No briefs yet'}
+          title={search ? 'No matching briefs' : 'Your first brief is one request away.'}
           body={
             search
               ? 'Try a different search, or clear the search box.'
               : 'Paste a client request and let BriefReady turn it into a structured plan.'
           }
-          action={search ? 'Clear search' : 'Create Brief'}
+          action={search ? 'Clear search' : 'Create a Brief'}
           onAction={search ? () => setSearch('') : startNewBrief}
         />
       )}
@@ -3730,9 +4211,9 @@ function ProjectsPage({
         </div>
       ) : (
         <EmptyState
-          title={search ? 'No matching projects' : 'No projects yet'}
+          title={search ? 'No matching projects' : 'Your next project starts with an approved brief.'}
           body={search ? 'Try another search term.' : 'Approve a brief to launch your first FreelanceFlow workspace.'}
-          action={search ? 'Clear search' : 'Create Brief'}
+          action={search ? 'Clear search' : 'Create a Brief'}
           onAction={search ? () => setSearch('') : startNewBrief}
         />
       )}
@@ -3756,6 +4237,7 @@ function Workspace({
   editTaskTitle,
   setEditTaskTitle,
   updateTask,
+  deleteTask,
   sessionElapsed,
   totalElapsed,
   totalSeconds,
@@ -3773,7 +4255,7 @@ function Workspace({
   currentDate: Date
   tab: string
   setTab: (value: string) => void
-  updateProject: (changes: Partial<Project>) => void
+  updateProject: (changes: Partial<Project>, syncBackend?: boolean) => void
   addTask: (event: FormEvent) => void
   taskDraft: string
   setTaskDraft: (value: string) => void
@@ -3784,6 +4266,7 @@ function Workspace({
   editTaskTitle: string
   setEditTaskTitle: (value: string) => void
   updateTask: (id: string, changes: Partial<Task>) => void
+  deleteTask: (taskId: string) => void
   sessionElapsed: string
   totalElapsed: string
   totalSeconds: number
@@ -3850,7 +4333,7 @@ function Workspace({
                   aria-label="Project status"
                   className={`status-select ${statusPillClass}`}
                   value={project.status ?? health.status}
-                  onChange={(e) => updateProject({ status: e.target.value as ProjectStatus })}
+                  onChange={(e) => updateProject({ status: e.target.value as ProjectStatus }, true)}
                 >
                   <option value="On Track">On Track</option>
                   <option value="At Risk">At Risk</option>
@@ -4170,7 +4653,7 @@ function Workspace({
                       className="icon-btn danger"
                       title="Delete task"
                       aria-label={`Delete ${task.title}`}
-                      onClick={() => updateProject({ tasks: project.tasks.filter((item) => item.id !== task.id) })}
+                      onClick={() => deleteTask(task.id)}
                     >
                       <Icon name="trash" size={16} />
                     </button>
@@ -4453,7 +4936,8 @@ function Workspace({
             </button>
           </div>
           {project.invoices.length ? (
-            <div className="invoice-table">
+            <div className="table-scroll">
+              <div className="invoice-table">
               <div className="invoice-table-head">
                 <span>INVOICE</span>
                 <span>CLIENT</span>
@@ -4501,6 +4985,7 @@ function Workspace({
                   </button>
                 </div>
               ))}
+              </div>
             </div>
           ) : (
             <EmptyState
@@ -4685,18 +5170,25 @@ function GlobalTasksPage({
 
 function ClientsPage({
   projects,
-  realClients,
+  backendClients,
+  isAuthenticated,
   openProject,
+  onCreateClient,
   onUpdateClient,
   startNewBrief,
 }: {
   projects: Project[]
-  realClients: Array<{ id: string; name: string; email?: string }>
+  backendClients?: ClientRecord[]
+  isAuthenticated: boolean
   openProject: (projectId: string) => void
-  onUpdateClient: (prevClientName: string, newName: string, newEmail: string) => void
+  onCreateClient: (name: string, email: string) => Promise<void>
+  onUpdateClient: (prevClientName: string, newName: string, newEmail: string, clientId?: string) => Promise<void>
   startNewBrief: () => void
 }) {
-  const [editingClient, setEditingClient] = useState<string | null>(null)
+  const [editingClient, setEditingClient] = useState<{ name: string; id?: string } | null>(null)
+  const [creatingClient, setCreatingClient] = useState(false)
+  const [newClientName, setNewClientName] = useState('')
+  const [newClientEmail, setNewClientEmail] = useState('')
   const [draftName, setDraftName] = useState('')
   const [draftEmail, setDraftEmail] = useState('')
 
@@ -4704,33 +5196,39 @@ function ClientsPage({
     const map = new Map<
       string,
       {
+        id?: string
         name: string
         email: string
         activeProjects: number
         totalProjects: number
         lastActivity: string
-        primaryProjectId: string
+        primaryProjectId?: string
       }
     >()
-    realClients.forEach((client) => {
-      map.set(client.name, {
-        name: client.name,
-        email: client.email || '',
-        activeProjects: 0,
-        totalProjects: 0,
-        lastActivity: 'No project activity',
-        primaryProjectId: '',
+    if (backendClients) {
+      backendClients.forEach((c) => {
+        map.set(c.id, {
+          id: c.id,
+          name: c.name,
+          email: c.email ?? '',
+          activeProjects: 0,
+          totalProjects: 0,
+          lastActivity: c.updated_at ? `Updated ${formatShortDate(c.updated_at.slice(0, 10))}` : 'Active client',
+        })
       })
-    })
+    }
     projects.forEach((p) => {
-      const existing = map.get(p.client)
+      const key = p.clientId && map.has(p.clientId) ? p.clientId : p.client
+      const existing = map.get(key)
       const isCompleted = p.status === 'Completed'
       if (existing) {
         existing.totalProjects += 1
         if (!isCompleted) existing.activeProjects += 1
         if (!existing.email && p.email) existing.email = p.email
+        if (!existing.primaryProjectId) existing.primaryProjectId = p.id
       } else {
-        map.set(p.client, {
+        map.set(key, {
+          id: p.clientId,
           name: p.client,
           email: p.email || 'client@example.com',
           activeProjects: isCompleted ? 0 : 1,
@@ -4740,8 +5238,8 @@ function ClientsPage({
         })
       }
     })
-    return Array.from(map.values()).filter((client) => client.primaryProjectId || realClients.some((item) => item.name === client.name))
-  }, [projects, realClients])
+    return Array.from(map.values())
+  }, [projects, backendClients])
 
   return (
     <>
@@ -4751,10 +5249,53 @@ function ClientsPage({
           <h1>Clients</h1>
           <p>Active client relationships connected to your approved briefs and projects.</p>
         </div>
-        <button className="btn btn-primary" onClick={startNewBrief}>
-          <Icon name="plus" size={17} /> Create Brief
-        </button>
+        <div className="toolbar-actions">
+          {isAuthenticated && (
+            <button className="btn btn-white" onClick={() => setCreatingClient((open) => !open)}>
+              <Icon name="plus" size={16} /> Add Client
+            </button>
+          )}
+          <button className="btn btn-primary" onClick={startNewBrief}>
+            <Icon name="plus" size={17} /> Create Brief
+          </button>
+        </div>
       </div>
+
+      {creatingClient && (
+        <section className="panel workspace-panel">
+          <form
+            className="client-inline-form"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (!newClientName.trim()) return
+              void onCreateClient(newClientName.trim(), newClientEmail.trim()).then(() => {
+                setNewClientName('')
+                setNewClientEmail('')
+                setCreatingClient(false)
+              })
+            }}
+          >
+            <div className="client-fields">
+              <label className="field-label">
+                Client name
+                <input value={newClientName} onChange={(e) => setNewClientName(e.target.value)} required />
+              </label>
+              <label className="field-label">
+                Client email
+                <input type="email" value={newClientEmail} onChange={(e) => setNewClientEmail(e.target.value)} placeholder="client@example.com" />
+              </label>
+            </div>
+            <div className="toolbar-actions">
+              <button type="submit" className="btn btn-primary">
+                Save client
+              </button>
+              <button type="button" className="btn btn-quiet" onClick={() => setCreatingClient(false)}>
+                Cancel
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
 
       {clients.length ? (
         <section className="panel workspace-panel">
@@ -4768,12 +5309,12 @@ function ClientsPage({
               <span />
             </div>
             {clients.map((client) => (
-              <div className="clients-table-row" key={client.name}>
+              <div className="clients-table-row" key={client.id ?? client.name}>
                 <span className="client-name-cell">
                   <span className="project-monogram">{client.name.slice(0, 1).toUpperCase()}</span>
                   <strong>{client.name}</strong>
                 </span>
-                <span>{client.email}</span>
+                <span>{client.email || '—'}</span>
                 <span>
                   <span className="status-pill status-confirmed">{client.activeProjects} active</span>
                 </span>
@@ -4783,16 +5324,18 @@ function ClientsPage({
                   <button
                     className="btn btn-white btn-sm"
                     onClick={() => {
-                      setEditingClient(client.name)
+                      setEditingClient({ name: client.name, id: client.id })
                       setDraftName(client.name)
                       setDraftEmail(client.email)
                     }}
                   >
                     Edit
                   </button>
-                  <button className="btn btn-primary btn-sm" onClick={() => openProject(client.primaryProjectId)}>
-                    Workspace
-                  </button>
+                  {client.primaryProjectId && (
+                    <button className="btn btn-primary btn-sm" onClick={() => openProject(client.primaryProjectId!)}>
+                      Workspace
+                    </button>
+                  )}
                 </div>
               </div>
             ))}
@@ -4803,7 +5346,7 @@ function ClientsPage({
               className="client-inline-form"
               onSubmit={(e) => {
                 e.preventDefault()
-                onUpdateClient(editingClient, draftName.trim(), draftEmail.trim())
+                void onUpdateClient(editingClient.name, draftName.trim(), draftEmail.trim(), editingClient.id)
                 setEditingClient(null)
               }}
             >
@@ -5039,7 +5582,8 @@ function GlobalInvoicesPage({
         />
       ) : allInvoices.length ? (
         <section className="panel workspace-panel">
-          <div className="invoice-table">
+          <div className="table-scroll">
+            <div className="invoice-table">
             <div className="invoice-table-head">
               <span>INVOICE</span>
               <span>PROJECT &amp; CLIENT</span>
@@ -5087,6 +5631,7 @@ function GlobalInvoicesPage({
                 </button>
               </div>
             ))}
+            </div>
           </div>
         </section>
       ) : (
@@ -5179,7 +5724,7 @@ function SettingsPage({
         <section className="panel settings-panel" id="account">
           <div className="panel-heading">
             <div>
-              <h2>Account</h2>
+              <h2>Demo Account</h2>
               <p>Active Demo Account in this workspace.</p>
             </div>
             <span className="status-pill status-confirmed">
@@ -5219,16 +5764,19 @@ function SettingsPage({
                 <small>Switch between Light and Dark workspace theme</small>
               </div>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={theme === 'dark'}
-              aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
-              className={`theme-switch ${theme === 'dark' ? 'is-dark' : ''}`}
-              onClick={() => onSelectTheme(theme === 'dark' ? 'light' : 'dark')}
-            >
-              <span className="theme-switch-thumb" />
-            </button>
+            <div className="theme-switch-wrap">
+              <span className="theme-switch-label">{theme === 'dark' ? 'DARK' : 'LIGHT'}</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={theme === 'dark'}
+                aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
+                className={`theme-switch ${theme === 'dark' ? 'is-dark' : ''}`}
+                onClick={() => onSelectTheme(theme === 'dark' ? 'light' : 'dark')}
+              >
+                <span className="theme-switch-thumb" />
+              </button>
+            </div>
           </div>
         </section>
       </div>

@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { Session } from '@supabase/supabase-js'
-import { resolveWorkspaceState } from './auth'
+import { authenticatedSessionClearsDemo, resolveWorkspaceState } from './auth'
 
 const session = { user: { id: 'real-user' } } as Session
 
 describe('workspace mode after authentication', () => {
   it('never enters demo mode after real sign-in', () => {
+    expect(authenticatedSessionClearsDemo(session)).toBe(true)
     expect(resolveWorkspaceState(session, true)).toEqual({
       authenticated: true,
       demo: false,
