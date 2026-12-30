@@ -823,7 +823,7 @@ function AppRoutes() {
                 }}
                 className={`nav-link ${isRouteActive(path) ? 'nav-active' : ''}`}
               >
-                <Icon name={icon} />
+                <Icon name={icon} size={17} />
                 <span>{label}</span>
                 {label === 'My Briefs' && store.briefs.length > 0 && <span className="nav-count">{store.briefs.length}</span>}
               </Link>
@@ -839,7 +839,7 @@ function AppRoutes() {
                 onClick={() => setMobileOpen(false)}
                 className={`nav-link ${isRouteActive(path) ? 'nav-active' : ''}`}
               >
-                <Icon name={icon} />
+                <Icon name={icon} size={17} />
                 <span>{label}</span>
                 {label === 'Projects' && store.projects.length > 0 && <span className="nav-count">{store.projects.length}</span>}
               </Link>
@@ -849,7 +849,7 @@ function AppRoutes() {
           <div className="workspace-label">SETTINGS</div>
           <nav className="side-nav" aria-label="Settings Navigation">
             <Link to="/settings" onClick={() => setMobileOpen(false)} className={`nav-link ${isRouteActive('/settings') ? 'nav-active' : ''}`}>
-              <Icon name="settings" />
+              <Icon name="settings" size={17} />
               <span>Settings</span>
             </Link>
           </nav>
@@ -1494,14 +1494,14 @@ function AppRoutes() {
   )
 }
 
-function CircularScore({ score, size = 76, stroke = 6, label = '/ 100' }: { score: number; size?: number; stroke?: number; label?: string }) {
+function CircularScore({ score, size = 76, stroke = 6, label = '/ 100', showPercent = false }: { score: number; size?: number; stroke?: number; label?: string; showPercent?: boolean }) {
   const radius = (size - stroke) / 2
   const circumference = 2 * Math.PI * radius
   const clamped = Math.max(0, Math.min(100, score))
   const offset = circumference - (clamped / 100) * circumference
   return (
     <div className="score-ring" style={{ width: size, height: size }}>
-      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-label={`Completeness score ${clamped} out of 100`}>
+      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-label={`Completeness score ${clamped}${showPercent ? '%' : ' out of 100'}`}>
         <circle className="score-ring-track" cx={size / 2} cy={size / 2} r={radius} strokeWidth={stroke} />
         <circle
           className="score-ring-fill"
@@ -1515,7 +1515,7 @@ function CircularScore({ score, size = 76, stroke = 6, label = '/ 100' }: { scor
         />
       </svg>
       <div className="score-ring-label">
-        <strong>{clamped}</strong>
+        <strong>{clamped}{showPercent ? '%' : ''}</strong>
         {label && <span>{label}</span>}
       </div>
     </div>
@@ -1574,10 +1574,10 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
             BRIEFFLOW · AI-POWERED REQUIREMENT INTELLIGENCE
           </span>
           <h1>
-            From vague client request to <span>managed project.</span>
+            From client request to <span>project execution.</span>
           </h1>
           <p>
-            BriefReady turns unclear client requests into structured, approval-ready briefs. Once approved, FreelanceFlow turns them into tasks, timelines, time tracking, and invoices.
+            BriefFlow turns vague client requests into structured, approved briefs and then carries them into FreelanceFlow for project execution.
           </p>
           <div className="hero-buttons">
             <button className="btn btn-primary btn-large" onClick={() => navigateTo('/auth?mode=login')}>
@@ -1587,14 +1587,14 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
               See How It Works <Icon name="arrow" size={16} />
             </a>
           </div>
-          <div className="hero-flow-strip" aria-label="BriefFlow core workflow">
-            <span>Client Request</span>
-            <span className="flow-sep">→</span>
-            <span className="flow-tag-ai">BriefReady AI</span>
-            <span className="flow-sep">→</span>
-            <span>Approved Brief</span>
-            <span className="flow-sep">→</span>
-            <span>FreelanceFlow</span>
+          <div className="hero-flow-strip" aria-label="BriefFlow core capabilities">
+            <span>AI Requirement Analysis</span>
+            <span className="flow-sep">·</span>
+            <span className="flow-tag-ai">Scope Clarification</span>
+            <span className="flow-sep">·</span>
+            <span>Approved Briefs</span>
+            <span className="flow-sep">·</span>
+            <span>Project Execution</span>
           </div>
         </div>
 
@@ -1705,11 +1705,11 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
             <Icon name="arrow" size={14} />
             <span className="workflow-chip workflow-chip-ai">BriefReady AI</span>
             <Icon name="arrow" size={14} />
-            <span className="workflow-chip">Approve Brief</span>
+            <span className="workflow-chip">Review &amp; Approve</span>
             <Icon name="arrow" size={14} />
             <span className="workflow-chip">FreelanceFlow</span>
             <Icon name="arrow" size={14} />
-            <span className="workflow-chip">Tasks · Time · Invoices</span>
+            <span className="workflow-chip">Tasks • Timeline • Time • Invoices</span>
           </div>
         </div>
         <div className="steps-grid">
@@ -1804,7 +1804,7 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
                 <strong>Deliverables</strong>
                 <span>Ready for FreelanceFlow tasks</span>
               </li>
-              <li className="res-purple">
+              <li className="res-coral">
                 <span className="list-ai">
                   <Icon name="message" size={12} />
                 </span>
@@ -1844,10 +1844,10 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
               </div>
             </div>
             <div className="ai-showcase-score-box">
-              <CircularScore score={92} size={68} stroke={6} />
+              <CircularScore score={92} size={60} stroke={5} label="" showPercent />
               <div>
                 <strong>Brief completeness</strong>
-                <small>Ready for Review</small>
+                <small>Ready for review</small>
               </div>
             </div>
           </div>
@@ -1910,6 +1910,21 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
                 <span>• Contact Form</span>
                 <span>• Mobile QA</span>
               </div>
+            </div>
+          </div>
+
+          <div className="ai-questions-box">
+            <div className="ai-mini-head">
+              <span className="ai-mini-icon tone-neutral-icon">
+                <Icon name="message" size={15} />
+              </span>
+              <strong>Client Questions</strong>
+              <span className="ai-count-pill neutral-pill">3 open questions</span>
+            </div>
+            <div className="ai-questions-row">
+              <span>01. Can Demo Client share final copy and photography before Jan 05?</span>
+              <span>02. Should online catalog support checkout or inquiry only?</span>
+              <span>03. Who owns hosting credentials for launch?</span>
             </div>
           </div>
         </div>
@@ -2074,20 +2089,22 @@ function BriefStepper({ step }: { step: 1 | 2 | 3 | 4 }) {
     { num: '01', label: 'Request' },
     { num: '02', label: 'AI Analysis' },
     { num: '03', label: 'Review' },
-    { num: '04', label: 'Launch Project' },
+    { num: '04', label: 'Create Project' },
   ]
   return (
-    <nav className="brief-stepper" aria-label="BriefFlow workflow progress">
+    <nav className="brief-stepper" aria-label="BriefReady workflow progress">
       {steps.map((item, idx) => {
         const index = idx + 1
         const state = index < step ? 'step-done' : index === step ? 'step-active' : 'step-upcoming'
         return (
           <div className="stepper-unit" key={item.num}>
-            <div className={`stepper-pill ${state}`}>
+            <div className={`stepper-pill ${state}`} aria-current={index === step ? 'step' : undefined}>
               <span className="stepper-num">{index < step ? <Icon name="check" size={12} /> : item.num}</span>
-              <span>{item.label}</span>
+              <span className="stepper-label">{item.label}</span>
             </div>
-            {idx < steps.length - 1 && <span className={`stepper-connector ${index < step ? 'connector-done' : ''}`} aria-hidden="true" />}
+            {idx < steps.length - 1 && (
+              <span className={`stepper-connector ${index < step ? 'connector-done' : ''}`} aria-hidden="true" />
+            )}
           </div>
         )
       })}
@@ -2270,8 +2287,8 @@ function AuthPage({
                 {DEMO_ACCOUNT.name} · {DEMO_ACCOUNT.workspace} · {DEMO_ACCOUNT.email}
               </small>
             </div>
-            <button type="button" className="btn demo-try-btn" onClick={onEnterDemo}>
-              Try Demo <Icon name="arrow" size={14} />
+            <button type="button" className="btn btn-primary demo-try-btn" onClick={onEnterDemo}>
+              Explore Demo Workspace <Icon name="arrow" size={15} />
             </button>
           </div>
 
@@ -2343,7 +2360,7 @@ function AuthPage({
               </p>
             )}
 
-            <button type="submit" className="btn btn-primary auth-submit">
+            <button type="submit" className="btn btn-white auth-submit">
               {signup ? 'Create account' : 'Sign in'} <Icon name="arrow" size={16} />
             </button>
 
@@ -2351,41 +2368,12 @@ function AuthPage({
               <button
                 type="button"
                 className="forgot-link"
-                onClick={() => setMessage('Password recovery requires a connected authentication provider. Click Try Demo above to explore Demo Workspace.')}
+                onClick={() => setMessage('Password recovery requires a connected authentication provider. Click Explore Demo Workspace above to enter immediately.')}
               >
                 Forgot password?
               </button>
             )}
           </form>
-
-          <div className="social-auth-row">
-            <button
-              type="button"
-              className="social-auth-btn"
-              onClick={() => setMessage('Google sign-in requires a connected authentication provider. Click Try Demo above to explore Demo Workspace.')}
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
-                <path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5a5.6 5.6 0 0 1-2.4 3.7v3h3.9c2.3-2.1 3.5-5.2 3.5-8.9z" />
-                <path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.2 0-5.8-2.1-6.8-5H1.2v3.1A12 12 0 0 0 12 24z" />
-                <path fill="#FBBC05" d="M5.2 14.3a7.2 7.2 0 0 1 0-4.6V6.6H1.2a12 12 0 0 0 0 10.8l4-3.1z" />
-                <path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4C17.9 1.2 15.2 0 12 0A12 12 0 0 0 1.2 6.6l4 3.1c1-2.9 3.6-4.9 6.8-4.9z" />
-              </svg>
-              Sign in with Google
-            </button>
-            <button
-              type="button"
-              className="social-auth-btn"
-              onClick={() => setMessage('Microsoft sign-in requires a connected authentication provider. Click Try Demo above to explore Demo Workspace.')}
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true">
-                <rect x="2" y="2" width="9" height="9" fill="#F25022" />
-                <rect x="13" y="2" width="9" height="9" fill="#7FBA00" />
-                <rect x="2" y="13" width="9" height="9" fill="#00A4EF" />
-                <rect x="13" y="13" width="9" height="9" fill="#FFB900" />
-              </svg>
-              Sign in with Microsoft
-            </button>
-          </div>
 
           <div className="auth-signup-row">
             {signup ? (
@@ -2439,7 +2427,12 @@ function DashboardPage({
   const pendingBrief = briefs.find((b) => b.status === 'Draft')
   const unclearCount = pendingBrief ? pendingBrief.unclear.length + pendingBrief.missing.length : 0
   const primaryProject = projects[0]
-  const primaryHealth = primaryProject ? getProjectHealth(primaryProject, currentDate) : null
+  const totalOpenTasks = projects.reduce((sum, p) => sum + p.tasks.filter((t) => t.status !== 'Completed').length, 0)
+  const convertedBriefCount = briefs.filter((b) => {
+    const stage = getBriefLifecycle(b, projects)
+    return stage === 'Project Created' || stage === 'Approved'
+  }).length
+  const pendingBriefCount = briefs.length - convertedBriefCount
 
   const deadlineEntries = [
     ...projects.flatMap((p) => [
@@ -2492,36 +2485,38 @@ function DashboardPage({
       case 'clarification':
         return { icon: 'alert', tone: 'activity-amber' }
       case 'invoice':
-        return { icon: 'currency', tone: 'activity-lavender' }
+        return { icon: 'currency', tone: 'activity-coral' }
       case 'time':
-        return { icon: 'clock', tone: 'activity-lavender' }
+        return { icon: 'clock', tone: 'activity-coral' }
       default:
-        return { icon: 'arrow', tone: 'activity-lavender' }
+        return { icon: 'arrow', tone: 'activity-coral' }
     }
   }
 
   return (
-    <>
-      <div className="page-heading heading-row">
-        <div>
-          <span className="eyebrow">BRIEFFLOW · {DEMO_ACCOUNT.workspace.toUpperCase()}</span>
-          <h1>
-            Good morning, creator <span className="wave">✦</span>
-          </h1>
+    <div className="dashboard-view">
+      <div className="dash-header heading-row">
+        <div className="dash-header-copy">
+          <div className="dash-greeting-row">
+            <h1>Good morning, {DEMO_ACCOUNT.name}</h1>
+            <span className="dash-brand-badge" aria-hidden="true" title="BriefFlow AI Workspace">
+              <Icon name="spark" size={14} />
+            </span>
+          </div>
           <p>Turn client requests into approved briefs and manage every project in one workspace.</p>
         </div>
-        <button className="btn btn-primary btn-large" onClick={startNewBrief}>
-          Create New Brief <Icon name="arrow" size={16} />
+        <button className="btn btn-primary dash-primary-cta" onClick={startNewBrief}>
+          Create New Brief <Icon name="arrow" size={15} />
         </button>
       </div>
 
       <div className="kpi-grid">
         {kpis.map((kpi, index) => (
-          <article className={`kpi-card reveal-on-scroll stagger-${(index % 3) + 1}`} key={kpi.label}>
+          <article className={`kpi-card kpi-card-${kpi.tone} reveal-on-scroll stagger-${(index % 3) + 1}`} key={kpi.label}>
             <div className="kpi-top">
               <span className="kpi-label">{kpi.label}</span>
               <span className={`stat-icon ${kpi.tone}`}>
-                <Icon name={kpi.icon} size={17} />
+                <Icon name={kpi.icon} size={16} />
               </span>
             </div>
             <strong className={`kpi-value kpi-${kpi.tone}`}>{kpi.value}</strong>
@@ -2530,22 +2525,34 @@ function DashboardPage({
         ))}
       </div>
 
-      <section className="ai-insight-banner reveal-on-scroll">
+      <section className="ai-insight-banner reveal-on-scroll" aria-label="AI Insight">
         <div className="ai-insight-left">
-          <span className="ai-insight-icon">
-            <Icon name="spark" size={19} />
+          <span className="ai-insight-icon" aria-hidden="true">
+            <Icon name="spark" size={18} />
           </span>
-          <div>
-            <span className="ai-insight-tag">✨ AI Insight</span>
-            <strong>
-              {pendingBrief
-                ? `${unclearCount} unclear or missing items flagged in “${pendingBrief.title}” before kickoff.`
-                : 'Ready to analyze your next client request and flag unclear scope before kickoff.'}
+          <div className="ai-insight-copy">
+            <div className="ai-insight-eyebrow">
+              <span>AI INSIGHT</span>
+              {pendingBrief && unclearCount > 0 && <span className="ai-insight-pill">Needs attention</span>}
+            </div>
+            <strong className="ai-insight-headline">
+              {pendingBrief ? (
+                <>
+                  <span className="ai-insight-bolt" aria-hidden="true">
+                    <Icon name="bolt" size={14} />
+                  </span>
+                  <span>
+                    {unclearCount} unclear or missing items detected in &ldquo;{pendingBrief.title}&rdquo;
+                  </span>
+                </>
+              ) : (
+                <span>Ready to analyze your next client request and flag scope gaps before kickoff.</span>
+              )}
             </strong>
           </div>
         </div>
         <button
-          className="btn btn-primary"
+          className="btn btn-primary ai-insight-cta"
           onClick={() => (pendingBrief ? openBrief(pendingBrief.id) : startNewBrief())}
         >
           {pendingBrief ? 'Review Request' : 'Analyze Request'} <Icon name="arrow" size={15} />
@@ -2557,64 +2564,80 @@ function DashboardPage({
           <div className="panel-heading">
             <div>
               <h2>Recent Projects</h2>
-              <p>FreelanceFlow execution workspaces from approved briefs.</p>
+              <p>Active workspaces launched from approved briefs</p>
             </div>
             <button className="text-button" onClick={() => navigateTo('/projects')}>
-              All projects <Icon name="arrow" size={15} />
+              All projects <Icon name="arrow" size={14} />
             </button>
           </div>
           {projects.length ? (
-            <div className="dashboard-projects-list">
-              {projects.slice(0, 3).map((project) => {
-                const done = project.tasks.filter((t) => t.status === 'Completed').length
-                const pct = project.tasks.length ? Math.round((done / project.tasks.length) * 100) : 0
-                const health = getProjectHealth(project, currentDate)
-                const statusPillClass =
-                  health.tone === 'red' ? 'status-overdue' : health.tone === 'amber' ? 'status-draft' : 'status-confirmed'
-                return (
+            <>
+              <div className="dashboard-projects-list">
+                {projects.slice(0, 3).map((project) => {
+                  const done = project.tasks.filter((t) => t.status === 'Completed').length
+                  const pct = project.tasks.length ? Math.round((done / project.tasks.length) * 100) : 0
+                  const health = getProjectHealth(project, currentDate)
+                  const statusPillClass =
+                    health.tone === 'red' ? 'status-overdue' : health.tone === 'amber' ? 'status-draft' : 'status-confirmed'
+                  return (
+                    <button
+                      className="dash-project-card"
+                      key={project.id}
+                      onClick={() => navigateTo('/projects/workspace', project.id, 'Overview')}
+                    >
+                      <div className="dash-project-top">
+                        <div>
+                          <strong>{project.name}</strong>
+                          <small>{project.client}</small>
+                        </div>
+                        <span className={`status-pill ${statusPillClass}`}>
+                          <span />
+                          {health.status}
+                        </span>
+                      </div>
+                      <div className="dash-project-progress-row">
+                        <div className="progress-track">
+                          <i style={{ width: `${pct}%` }} />
+                        </div>
+                        <strong>{pct}%</strong>
+                      </div>
+                      <div className="dash-project-meta">
+                        <span>
+                          {done} / {project.tasks.length} tasks · {formatHoursCompact(project.seconds)} tracked
+                        </span>
+                        <span>
+                          {project.deadline ? `Due ${formatShortDate(project.deadline)}` : 'Flexible deadline'}
+                          {project.budgetTotal ? ` · ${formatCompactCurrency(project.budgetSpent ?? 0)} / ${formatCompactCurrency(project.budgetTotal)}` : ''}
+                        </span>
+                      </div>
+                    </button>
+                  )
+                })}
+              </div>
+              {primaryProject && (
+                <div className="panel-foot-bar">
+                  <span>
+                    {projects.length} active {projects.length === 1 ? 'workspace' : 'workspaces'} · {totalOpenTasks} open{' '}
+                    {totalOpenTasks === 1 ? 'task' : 'tasks'} remaining
+                  </span>
                   <button
-                    className="dash-project-card"
-                    key={project.id}
-                    onClick={() => navigateTo('/projects/workspace', project.id, 'Overview')}
+                    className="text-button"
+                    onClick={() => navigateTo('/projects/workspace', primaryProject.id, 'Overview')}
                   >
-                    <div className="dash-project-top">
-                      <div>
-                        <strong>{project.name}</strong>
-                        <small>{project.client}</small>
-                      </div>
-                      <span className={`status-pill ${statusPillClass}`}>
-                        <span />
-                        {health.status}
-                      </span>
-                    </div>
-                    <div className="dash-project-progress-row">
-                      <div className="progress-track">
-                        <i style={{ width: `${pct}%` }} />
-                      </div>
-                      <strong>{pct}%</strong>
-                    </div>
-                    <div className="dash-project-meta">
-                      <span>
-                        {done} / {project.tasks.length} tasks completed
-                      </span>
-                      <span>
-                        {project.deadline ? `Due ${formatShortDate(project.deadline)}` : 'Flexible deadline'}
-                        {project.budgetTotal ? ` · ${formatCompactCurrency(project.budgetSpent ?? 0)} / ${formatCompactCurrency(project.budgetTotal)}` : ''}
-                      </span>
-                    </div>
+                    Open workspace <Icon name="arrow" size={14} />
                   </button>
-                )
-              })}
-            </div>
+                </div>
+              )}
+            </>
           ) : (
             <div className="empty-inline">
               <span className="empty-icon">
                 <Icon name="folder" size={21} />
               </span>
-              <strong>No projects yet</strong>
-              <p>Approve a brief to launch your first FreelanceFlow workspace.</p>
+              <strong>Your next project starts with an approved brief.</strong>
+              <p>Create and approve a brief to launch your first FreelanceFlow workspace.</p>
               <button className="text-button" onClick={startNewBrief}>
-                Create Brief <Icon name="arrow" size={15} />
+                Create a Brief <Icon name="arrow" size={15} />
               </button>
             </div>
           )}
@@ -2623,80 +2646,25 @@ function DashboardPage({
         <section className="panel recent-panel reveal-on-scroll">
           <div className="panel-heading">
             <div>
-              <span className="eyebrow">PROJECT HEALTH</span>
-              <h2>{primaryProject ? primaryProject.name : 'Health overview'}</h2>
-            </div>
-            {primaryHealth && (
-              <span className={`status-pill ${primaryHealth.tone === 'red' ? 'status-overdue' : primaryHealth.tone === 'amber' ? 'status-draft' : 'status-confirmed'}`}>
-                <span />
-                {primaryHealth.status}
-              </span>
-            )}
-          </div>
-          {primaryProject ? (
-            <div className="dash-health-rows">
-              <div>
-                <span>Status</span>
-                <strong className={primaryHealth?.tone === 'green' ? 'text-green' : primaryHealth?.tone === 'red' ? 'text-red' : 'text-amber'}>
-                  {primaryHealth?.status}
-                </strong>
-              </div>
-              <div>
-                <span>Tasks</span>
-                <strong>
-                  {primaryProject.tasks.filter((t) => t.status === 'Completed').length} / {primaryProject.tasks.length}
-                </strong>
-              </div>
-              <div>
-                <span>Time</span>
-                <strong>{formatHoursCompact(primaryProject.seconds)}</strong>
-              </div>
-              <div>
-                <span>Deadline</span>
-                <strong>{formatShortDate(primaryProject.deadline)}</strong>
-              </div>
-              <div>
-                <span>Budget</span>
-                <strong>
-                  {primaryProject.budgetTotal
-                    ? `${formatCompactCurrency(primaryProject.budgetSpent ?? 0)} / ${formatCompactCurrency(primaryProject.budgetTotal)}`
-                    : 'Not set'}
-                </strong>
-              </div>
-            </div>
-          ) : (
-            <div className="empty-inline">
-              <span className="empty-icon">
-                <Icon name="shield" size={20} />
-              </span>
-              <strong>No active project health</strong>
-              <p>Health metrics appear automatically once a brief becomes a project.</p>
-            </div>
-          )}
-        </section>
-      </div>
-
-      <div className="dashboard-grid dashboard-lower-grid">
-        <section className="panel recent-panel reveal-on-scroll">
-          <div className="panel-heading">
-            <div>
               <h2>Upcoming Deadlines</h2>
-              <p>Briefs, deliverables, milestones, and invoices.</p>
+              <p>Deliverables, project milestones, and invoices</p>
             </div>
-            <span className="insight-icon">
-              <Icon name="calendar" size={17} />
+            <span className="insight-icon" aria-hidden="true">
+              <Icon name="calendar" size={16} />
             </span>
           </div>
           {deadlineEntries.length ? (
             <div className="deadline-list">
               {deadlineEntries.slice(0, 4).map((item) => (
-                <button className="project-row" key={item.id} onClick={item.onClick}>
-                  <span className="deadline-date-badge">{formatShortDate(item.deadline)}</span>
+                <button className="deadline-row" key={item.id} onClick={item.onClick}>
+                  <span className="deadline-date-badge">{formatShortDate(item.deadline).toUpperCase()}</span>
                   <span className="project-row-copy">
                     <strong>{item.title}</strong>
                     <small>{item.sub}</small>
                   </span>
-                  <Icon name="chevron" size={16} />
+                  <span className="row-chevron" aria-hidden="true">
+                    <Icon name="chevron" size={15} />
+                  </span>
                 </button>
               ))}
             </div>
@@ -2710,22 +2678,97 @@ function DashboardPage({
             </div>
           )}
         </section>
+      </div>
+
+      <div className="dashboard-grid dashboard-lower-grid">
+        <section className="panel recent-panel reveal-on-scroll">
+          <div className="panel-heading">
+            <div>
+              <h2>Recent Briefs</h2>
+              <p>BriefReady scope analysis &amp; approval status</p>
+            </div>
+            <button className="text-button" onClick={() => navigateTo('/briefs')}>
+              All briefs <Icon name="arrow" size={14} />
+            </button>
+          </div>
+          {briefs.length ? (
+            <>
+              <div className="brief-dash-list">
+                {briefs.slice(0, 4).map((brief) => {
+                  const lifecycle = getBriefLifecycle(brief, projects)
+                  const needsAttention = brief.status !== 'Confirmed' && brief.unclear.length + brief.missing.length > 0
+                  const label =
+                    lifecycle === 'Project Created'
+                      ? 'Converted'
+                      : lifecycle === 'Approved'
+                        ? 'Approved'
+                        : lifecycle === 'Draft'
+                          ? 'Draft'
+                          : 'Ready for Review'
+                  const badgeClass =
+                    label === 'Converted' || label === 'Approved'
+                      ? 'status-confirmed'
+                      : needsAttention
+                        ? 'status-draft'
+                        : 'status-progress'
+                  return (
+                    <button className="brief-dash-row" key={brief.id} onClick={() => openBrief(brief.id)}>
+                      <span className="project-monogram">{brief.title.slice(0, 1).toUpperCase()}</span>
+                      <span className="project-row-copy">
+                        <strong>{brief.title}</strong>
+                        <small>
+                          {brief.clientName || 'Demo Client'} · {computeCompleteness(brief)}% complete · {formatShortDate(brief.createdAt.slice(0, 10))}
+                        </small>
+                      </span>
+                      <span className={`status-pill status-pill-compact ${badgeClass}`}>
+                        <span />
+                        {label}
+                      </span>
+                      <span className="row-chevron" aria-hidden="true">
+                        <Icon name="chevron" size={15} />
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+              <div className="panel-foot-bar">
+                <span>
+                  {briefs.length} {briefs.length === 1 ? 'brief' : 'briefs'} · {convertedBriefCount} converted, {pendingBriefCount} pending review
+                </span>
+                <button className="text-button" onClick={startNewBrief}>
+                  New brief <Icon name="arrow" size={14} />
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="empty-inline">
+              <span className="empty-icon">
+                <Icon name="file" size={20} />
+              </span>
+              <strong>Your first brief is one request away.</strong>
+              <p>Paste a client message to generate a structured BriefReady plan.</p>
+              <button className="text-button" onClick={startNewBrief}>
+                Create a Brief <Icon name="arrow" size={15} />
+              </button>
+            </div>
+          )}
+        </section>
 
         <section className="panel activity-panel reveal-on-scroll">
           <div className="panel-heading">
             <div>
               <h2>Recent Activity</h2>
-              <p>End-to-end updates across BriefReady and FreelanceFlow.</p>
+              <p>Timeline across BriefReady and FreelanceFlow</p>
             </div>
           </div>
           {activities.length ? (
-            <div className="activity-list">
+            <div className="activity-timeline">
               {activities.slice(0, 6).map((item) => {
                 const meta = activityMeta(item.kind)
                 return (
                   <div className="activity-item" key={item.id}>
-                    <span className={`activity-dot ${meta.tone}`}>
-                      <Icon name={meta.icon} size={14} />
+                    <span className={`activity-dot ${meta.tone}`} aria-hidden="true">
+                      <Icon name={meta.icon} size={12} />
                     </span>
                     <div className="activity-body">
                       <div className="activity-title-row">
@@ -2749,7 +2792,7 @@ function DashboardPage({
           )}
         </section>
       </div>
-    </>
+    </div>
   )
 }
 
@@ -2767,6 +2810,7 @@ function CreatePage(props: {
   analysisProgress: number
   setRequestExample: () => void
 }) {
+  const [formError, setFormError] = useState('')
   const stages = [
     'Extracting confirmed requirements',
     'Flagging unclear wording',
@@ -2774,93 +2818,212 @@ function CreatePage(props: {
     'Generating deliverables & client questions',
   ]
   const activeStage = Math.min(stages.length - 1, Math.floor(props.analysisProgress / 25))
+  const trimmedLen = props.request.trim().length
+  const isReady = trimmedLen >= 20
+
+  const handleSubmit = (event: FormEvent) => {
+    event.preventDefault()
+    if (props.analyzing) return
+    if (trimmedLen < 20) {
+      setFormError(
+        trimmedLen === 0
+          ? 'Paste a client message, email, or discovery note to start requirement analysis.'
+          : `Add a little more detail (${20 - trimmedLen} more characters needed) so BriefReady can separate confirmed scope from unclear items.`,
+      )
+      return
+    }
+    setFormError('')
+    props.analyze(event)
+  }
+
+  const handleLoadSample = () => {
+    setFormError('')
+    props.setRequestExample()
+  }
+
   return (
-    <>
-      <div className="page-heading">
-        <span className="eyebrow">BRIEFREADY · STEP 1 OF 4</span>
+    <div className="create-page-view">
+      <div className="create-header">
+        <div className="create-brand-eyebrow">
+          <Icon name="spark" size={13} />
+          <span>BriefReady</span>
+        </div>
         <h1>Turn a client request into a structured brief.</h1>
-        <p>Request → AI Analysis → Review &amp; Edit → Approve Brief → Launch FreelanceFlow Project.</p>
+        <p>
+          Paste the client&apos;s original message. BriefFlow separates confirmed requirements, unclear wording, missing
+          decisions, and deliverables before you approve the scope.
+        </p>
+        <div className="create-flow-strip" aria-label="BriefReady to FreelanceFlow process">
+          <span>Client Input</span>
+          <Icon name="arrow" size={12} />
+          <span className="flow-highlight">BriefReady AI</span>
+          <Icon name="arrow" size={12} />
+          <span>Structured Brief</span>
+          <Icon name="arrow" size={12} />
+          <span>Review &amp; Approve</span>
+          <Icon name="arrow" size={12} />
+          <span>FreelanceFlow</span>
+        </div>
       </div>
 
       <BriefStepper step={props.analyzing ? 2 : 1} />
 
       <div className="create-layout">
-        <form className="panel request-panel" onSubmit={props.analyze}>
+        <form className="panel request-panel" onSubmit={handleSubmit} noValidate>
           <div className="form-section-head">
-            <span className="form-step">01</span>
+            <span className="form-step" aria-hidden="true">01</span>
             <div>
-              <h2>Paste the client’s original request</h2>
-              <p>Drop in an email, chat thread, or call notes. BriefReady AI extracts scope without inventing facts.</p>
+              <h2>Client request</h2>
+              <p>Paste the original message exactly as the client sent it.</p>
             </div>
           </div>
-          <label className="field-label">
-            Project title <span>OPTIONAL</span>
-            <input value={props.title} onChange={(event) => props.setTitle(event.target.value)} placeholder="e.g. Website Redesign" />
-          </label>
-          <div className="form-fields">
-            <label className="field-label">
-              Category
-              <select value={props.category} onChange={(event) => props.setCategory(event.target.value)}>
+
+          <div className="form-fields-row">
+            <label className="field-label field-secondary" htmlFor="brief-title">
+              <span className="label-row">
+                Project title <span className="label-optional">Optional</span>
+              </span>
+              <input
+                id="brief-title"
+                value={props.title}
+                disabled={props.analyzing}
+                onChange={(event) => props.setTitle(event.target.value)}
+                placeholder="e.g. Website Redesign"
+              />
+            </label>
+            <label className="field-label field-secondary" htmlFor="brief-category">
+              <span className="label-row">Category</span>
+              <select
+                id="brief-category"
+                value={props.category}
+                disabled={props.analyzing}
+                onChange={(event) => props.setCategory(event.target.value)}
+              >
                 {['Website', 'Branding', 'Design', 'Development', 'Marketing', 'Writing', 'Other'].map((item) => (
                   <option key={item}>{item}</option>
                 ))}
               </select>
             </label>
-            <label className="field-label">
-              Target deadline <span>OPTIONAL</span>
-              <input type="date" value={props.deadline} onChange={(event) => props.setDeadline(event.target.value)} />
+            <label className="field-label field-secondary" htmlFor="brief-deadline">
+              <span className="label-row">
+                Deadline <span className="label-optional">Optional</span>
+              </span>
+              <input
+                id="brief-deadline"
+                type="date"
+                value={props.deadline}
+                disabled={props.analyzing}
+                onChange={(event) => props.setDeadline(event.target.value)}
+              />
             </label>
           </div>
-          <label className="field-label request-label">
-            Client’s original request <span className="required-label">REQUIRED</span>
-          </label>
-          <div className="request-box">
-            <textarea
-              value={props.request}
-              onChange={(event) => props.setRequest(event.target.value)}
-              placeholder="Paste an email, message, or discovery notes from your client..."
-              aria-label="Client's original request"
-              required
-              minLength={20}
-            />
-            <div className="request-bottom">
-              <span>
-                {props.request.length} characters <span>·</span> Original wording stays preserved
+
+          <div className="request-field-group">
+            <label className="field-label request-label" htmlFor="brief-request">
+              <span className="label-row">
+                Client&apos;s original request <span className="required-label">Required</span>
               </span>
-              <button type="button" className="text-button" onClick={props.setRequestExample}>
-                <Icon name="spark" size={15} /> Load sample request
-              </button>
+              <span className="field-support">
+                Paste the exact message, email, or discovery notes from your client.
+              </span>
+            </label>
+            <div className={`request-box ${props.request.trim().length > 0 ? 'has-value' : ''} ${formError ? 'has-error' : ''}`}>
+              <textarea
+                id="brief-request"
+                value={props.request}
+                disabled={props.analyzing}
+                onChange={(event) => {
+                  props.setRequest(event.target.value)
+                  if (formError && event.target.value.trim().length >= 20) setFormError('')
+                }}
+                placeholder="Paste an email, chat message, or discovery note from your client..."
+                aria-required="true"
+                aria-invalid={Boolean(formError)}
+                aria-describedby={formError ? 'brief-request-error' : 'brief-request-meta'}
+                rows={6}
+              />
+              <div className="request-bottom" id="brief-request-meta">
+                <span className="request-char-meta">
+                  <strong>{props.request.length}</strong> characters
+                  <span className="meta-sep" aria-hidden="true">·</span>
+                  Original wording stays preserved
+                </span>
+                <button
+                  type="button"
+                  className="sample-request-btn"
+                  disabled={props.analyzing}
+                  onClick={handleLoadSample}
+                >
+                  Try a sample request <Icon name="arrow" size={13} />
+                </button>
+              </div>
             </div>
           </div>
-          <div className="privacy-note">
-            <span>
-              <Icon name="spark" size={16} />
+
+          {formError && (
+            <div className="create-error-banner" role="alert" id="brief-request-error">
+              <span className="create-error-icon" aria-hidden="true">
+                <Icon name="alert" size={16} />
+              </span>
+              <div className="create-error-copy">
+                <strong>We couldn&apos;t analyze this request.</strong>
+                <p>{formError}</p>
+              </div>
+              <button type="button" className="create-error-action" onClick={handleLoadSample}>
+                Try sample request →
+              </button>
+            </div>
+          )}
+
+          <div className="ai-callout">
+            <span className="ai-callout-icon" aria-hidden="true">
+              <Icon name="spark" size={15} />
             </span>
-            <p>
-              <strong>AI-powered analysis</strong> Your request will be structured into an actionable project brief ready to launch into FreelanceFlow.
-            </p>
+            <div className="ai-callout-copy">
+              <div className="ai-callout-head">
+                <strong>BriefReady AI</strong>
+                <span className="ai-ready-tag">AI READY</span>
+              </div>
+              <p>
+                Turns your raw client message into structured requirements.{' '}
+                <strong className="ai-callout-emphasis">
+                  Confirmed facts stay separate from unclear wording and missing decisions.
+                </strong>
+              </p>
+            </div>
           </div>
-          <button type="submit" disabled={props.analyzing} className="btn btn-primary btn-large analyze-button">
+
+          <button
+            type="submit"
+            disabled={!isReady || props.analyzing}
+            className={`btn btn-primary analyze-button ${props.analyzing ? 'is-analyzing' : ''}`}
+          >
             {props.analyzing ? (
               <>
-                <span className="spinner" />
-                BriefReady AI is analyzing…
+                <span className="spinner" aria-hidden="true" />
+                Analyzing request...
               </>
             ) : (
               <>
-                <Icon name="spark" size={17} /> Analyze Request <Icon name="arrow" size={16} />
+                <Icon name="spark" size={16} /> Analyze Brief <Icon name="arrow" size={16} />
               </>
             )}
           </button>
 
+          {!props.analyzing && !formError && (
+            <p className={`analyze-hint ${isReady ? 'is-ready' : ''}`}>
+              {isReady ? 'Ready to analyze your request.' : 'Add a client request to start the analysis.'}
+            </p>
+          )}
+
           {props.analyzing && (
             <div className="analysis-progress-card" role="status" aria-live="polite">
               <div className="analysis-progress-title">
-                <span className="analysis-spark-pulse">
-                  <Icon name="spark" size={18} />
+                <span className="analysis-spark-pulse" aria-hidden="true">
+                  <Icon name="spark" size={17} />
                 </span>
                 <div>
-                  <strong>BriefReady AI is analyzing your request...</strong>
+                  <strong>Analyzing your request...</strong>
                   <small>Separating confirmed facts from unclear items and missing decisions</small>
                 </div>
                 <span className="analysis-pct">{props.analysisProgress}%</span>
@@ -2883,40 +3046,56 @@ function CreatePage(props: {
           )}
         </form>
 
-        <aside className="create-aside">
-          <div className="aside-tip">
-            <span className="aside-tip-icon">
-              <Icon name="spark" size={19} />
+        <aside className="create-aside" aria-label="Why BriefReady">
+          <div className="why-briefready-card">
+            <span className="eyebrow">WHY BRIEFREADY?</span>
+            <ol className="why-list">
+              <li>
+                <span className="why-num">01</span>
+                <div>
+                  <strong>Understand</strong>
+                  <p>AI extracts what the client explicitly requested.</p>
+                </div>
+              </li>
+              <li>
+                <span className="why-num">02</span>
+                <div>
+                  <strong>Clarify</strong>
+                  <p>Unclear requirements and missing decisions are flagged.</p>
+                </div>
+              </li>
+              <li>
+                <span className="why-num">03</span>
+                <div>
+                  <strong>Execute</strong>
+                  <p>Approved deliverables become FreelanceFlow tasks.</p>
+                </div>
+              </li>
+            </ol>
+          </div>
+
+          <div className="no-assumptions-card">
+            <span className="no-assumptions-icon" aria-hidden="true">
+              <Icon name="shield" size={15} />
             </span>
-            <span className="eyebrow">HOW BRIEFFLOW CONNECTS</span>
-            <h3>An approved brief becomes your project workspace.</h3>
-            <p>BriefReady highlights gaps first so you never kick off with hidden assumptions—then FreelanceFlow converts deliverables into tasks.</p>
-            <div className="aside-example">
-              <span className="example-quote">“</span>
-              <span>Request → AI Brief → Approve → FreelanceFlow Project</span>
+            <div>
+              <span className="no-assumptions-label">NO ASSUMPTIONS</span>
+              <p>BriefFlow never presents unclear client wording as confirmed scope.</p>
             </div>
           </div>
-          <div className="aside-step">
-            <span className="aside-step-icon">
-              <Icon name="check" size={17} />
-            </span>
-            <span>
-              <strong>Confirmed vs. Unclear</strong>
-              <small>Assumptions are never presented as confirmed scope.</small>
-            </span>
-          </div>
-          <div className="aside-step">
-            <span className="aside-step-icon amber">
-              <Icon name="alert" size={17} />
-            </span>
-            <span>
-              <strong>Ready for execution</strong>
-              <small>Deliverables automatically seed your FreelanceFlow task list.</small>
-            </span>
+
+          <div className="aside-workflow-note">
+            <span className="aside-workflow-label">OUTPUT</span>
+            <div className="aside-workflow-tags">
+              <span>Confirmed scope</span>
+              <span>Client questions</span>
+              <span>Deliverables</span>
+              <span>Tasks</span>
+            </div>
           </div>
         </aside>
       </div>
-    </>
+    </div>
   )
 }
 
@@ -3051,15 +3230,15 @@ function BriefPage(props: {
 
       <section className="panel brief-milestone-card">
         <div className="brief-milestone-left">
-          <CircularScore score={completeness} size={78} stroke={7} />
+          <CircularScore score={completeness} size={64} stroke={6} label="" showPercent />
           <div>
             <span className="eyebrow">{brief.status === 'Confirmed' ? 'BRIEFREADY · APPROVED' : 'BRIEFREADY · AI ANALYZED'}</span>
-            <h2>Brief Clarity: {completeness}%</h2>
+            <h2>Brief completeness · {brief.status === 'Confirmed' ? 'Approved' : 'Ready for review'}</h2>
             <div className="milestone-counts">
               <span className="count-pill tone-green">✓ {brief.confirmed.length} Confirmed</span>
               <span className="count-pill tone-yellow">⚠ {brief.unclear.length} Unclear</span>
               <span className="count-pill tone-red">✕ {brief.missing.length} Missing</span>
-              <span className="count-pill tone-purple">{brief.deliverables.length} Deliverables</span>
+              <span className="count-pill tone-coral">{brief.deliverables.length} Deliverables</span>
             </div>
           </div>
         </div>
@@ -3383,8 +3562,16 @@ function BriefsPage({
           {briefs.map((brief) => {
             const lifecycle = getBriefLifecycle(brief, projects)
             const stageIdx = lifecycleStages.indexOf(lifecycle)
+            const displayStatus =
+              lifecycle === 'Project Created'
+                ? 'Converted'
+                : lifecycle === 'Approved'
+                  ? 'Approved'
+                  : lifecycle === 'Draft'
+                    ? 'Draft'
+                    : 'Ready for Review'
             const statusClass =
-              lifecycle === 'Project Created' || lifecycle === 'Approved' ? 'status-confirmed' : 'status-draft'
+              displayStatus === 'Converted' || displayStatus === 'Approved' ? 'status-confirmed' : 'status-draft'
             return (
               <button className="brief-list-card" key={brief.id} onClick={() => openBrief(brief.id)}>
                 <div className="brief-list-card-head">
@@ -3394,7 +3581,7 @@ function BriefsPage({
                   </div>
                   <span className={`status-pill ${statusClass}`}>
                     <span />
-                    {lifecycle === 'Analyzed' ? 'AI Analyzed' : lifecycle}
+                    {displayStatus}
                   </span>
                 </div>
 
@@ -3416,9 +3603,11 @@ function BriefsPage({
 
                 <div className="brief-list-card-foot">
                   <span>
-                    {brief.category} · {computeCompleteness(brief)}% clarity {brief.deadline ? `· Due ${formatShortDate(brief.deadline)}` : ''}
+                    {computeCompleteness(brief)}% completeness · Created {new Date(brief.createdAt).toLocaleDateString()}
                   </span>
-                  <Icon name="arrow" size={16} />
+                  <span className="open-link">
+                    {displayStatus === 'Converted' ? 'Open Brief' : 'Review Brief'} <Icon name="arrow" size={15} />
+                  </span>
                 </div>
               </button>
             )
@@ -3426,13 +3615,13 @@ function BriefsPage({
         </div>
       ) : (
         <EmptyState
-          title={search ? 'No matching briefs' : 'No briefs yet'}
+          title={search ? 'No matching briefs' : 'Your first brief is one request away.'}
           body={
             search
               ? 'Try a different search, or clear the search box.'
               : 'Paste a client request and let BriefReady turn it into a structured plan.'
           }
-          action={search ? 'Clear search' : 'Create Brief'}
+          action={search ? 'Clear search' : 'Create a Brief'}
           onAction={search ? () => setSearch('') : startNewBrief}
         />
       )}
@@ -3533,9 +3722,9 @@ function ProjectsPage({
         </div>
       ) : (
         <EmptyState
-          title={search ? 'No matching projects' : 'No projects yet'}
+          title={search ? 'No matching projects' : 'Your next project starts with an approved brief.'}
           body={search ? 'Try another search term.' : 'Approve a brief to launch your first FreelanceFlow workspace.'}
-          action={search ? 'Clear search' : 'Create Brief'}
+          action={search ? 'Clear search' : 'Create a Brief'}
           onAction={search ? () => setSearch('') : startNewBrief}
         />
       )}
@@ -4256,7 +4445,8 @@ function Workspace({
             </button>
           </div>
           {project.invoices.length ? (
-            <div className="invoice-table">
+            <div className="table-scroll">
+              <div className="invoice-table">
               <div className="invoice-table-head">
                 <span>INVOICE</span>
                 <span>CLIENT</span>
@@ -4304,6 +4494,7 @@ function Workspace({
                   </button>
                 </div>
               ))}
+              </div>
             </div>
           ) : (
             <EmptyState
@@ -4830,7 +5021,8 @@ function GlobalInvoicesPage({
         />
       ) : allInvoices.length ? (
         <section className="panel workspace-panel">
-          <div className="invoice-table">
+          <div className="table-scroll">
+            <div className="invoice-table">
             <div className="invoice-table-head">
               <span>INVOICE</span>
               <span>PROJECT &amp; CLIENT</span>
@@ -4878,6 +5070,7 @@ function GlobalInvoicesPage({
                 </button>
               </div>
             ))}
+            </div>
           </div>
         </section>
       ) : (
@@ -4970,7 +5163,7 @@ function SettingsPage({
         <section className="panel settings-panel" id="account">
           <div className="panel-heading">
             <div>
-              <h2>Account</h2>
+              <h2>Demo Account</h2>
               <p>Active Demo Account in this workspace.</p>
             </div>
             <span className="status-pill status-confirmed">
@@ -5010,16 +5203,19 @@ function SettingsPage({
                 <small>Switch between Light and Dark workspace theme</small>
               </div>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={theme === 'dark'}
-              aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
-              className={`theme-switch ${theme === 'dark' ? 'is-dark' : ''}`}
-              onClick={() => onSelectTheme(theme === 'dark' ? 'light' : 'dark')}
-            >
-              <span className="theme-switch-thumb" />
-            </button>
+            <div className="theme-switch-wrap">
+              <span className="theme-switch-label">{theme === 'dark' ? 'DARK' : 'LIGHT'}</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={theme === 'dark'}
+                aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
+                className={`theme-switch ${theme === 'dark' ? 'is-dark' : ''}`}
+                onClick={() => onSelectTheme(theme === 'dark' ? 'light' : 'dark')}
+              >
+                <span className="theme-switch-thumb" />
+              </button>
+            </div>
           </div>
         </section>
       </div>
