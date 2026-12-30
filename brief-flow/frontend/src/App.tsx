@@ -1,49 +1,37 @@
 import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
 import { BrowserRouter, Link, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import './App.css'
-
-type Brief = {
-  id: string
-  title: string
-  category: string
-  deadline: string
-  original: string
-  confirmed: string[]
-  unclear: string[]
-  missing: string[]
-  deliverables: string[]
-  questions: string[]
-  status: 'Draft' | 'Confirmed'
-  createdAt: string
-}
-type TaskStatus = 'To Do' | 'In Progress' | 'Completed' | 'Overdue'
-type TaskPriority = 'High' | 'Medium' | 'Low'
-type Task = { id: string; title: string; status: TaskStatus; priority?: TaskPriority }
-type Invoice = { name: string; amount: number; status: 'Paid' | 'Pending' | 'Overdue' | string; due: string }
-type Project = {
-  id: string
-  name: string
-  description: string
-  deadline: string
-  client: string
-  email: string
-  tasks: Task[]
-  files: string[]
-  invoices: Invoice[]
-  seconds: number
-  timerStartedAt?: string
-}
-type Store = { briefs: Brief[]; projects: Project[] }
-
-const example =
-  'I need a website for my bakery by Friday. It should have a homepage, menu, contact page and online ordering. I also want customers to be able to see our products.'
-const storageKey = 'briefready-demo-v1'
-const emptyStore: Store = { briefs: [], projects: [] }
+import {
+  DEMO_ACCOUNT,
+  EXAMPLE_REQUEST,
+  PREFS_KEY,
+  STORAGE_KEY,
+  THEME_KEY,
+  createInitialDemoStore,
+  formatCompactCurrency,
+  formatCurrency,
+  formatHms,
+  formatHoursCompact,
+  formatShortDate,
+  getBriefLifecycle,
+  type ActivityItem,
+  type ActivityKind,
+  type Brief,
+  type InvoiceStatus,
+  type Project,
+  type ProjectStatus,
+  type Store,
+  type Task,
+  type TaskPriority,
+  type TaskStatus,
+} from './utils/demoData'
 
 const iconPaths: Record<string, ReactNode> = {
   grid: <><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /></>,
   file: <><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6M8 13h8M8 17h8" /></>,
   folder: <><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></>,
+  tasks: <><path d="M9 6h11M9 12h11M9 18h11" /><path d="m3.5 6 1.5 1.5 2.5-2.5M3.5 12 5 13.5 7.5 11M3.5 18 5 19.5 7.5 17" /></>,
+  invoice: <><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6M12 11v6M9.5 13.5h5" /></>,
   settings: <><circle cx="12" cy="12" r="3" /><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.7a8 8 0 0 1-1.5.9l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.5-.9l-1.7.7-1.4-2.4 1.4-1.1a7 7 0 0 1 0-1.8l-1.4-1.1 1.4-2.4 1.7.7a8 8 0 0 1 1.5-.9l.3-1.8h2.8l.3 1.8a8 8 0 0 1 1.5.9l1.7-.7 1.4 2.4-1.4 1.1a7 7 0 0 1 0 1.8Z" /></>,
   plus: <><path d="M12 5v14M5 12h14" /></>,
   arrow: <><path d="M5 12h14M13 6l6 6-6 6" /></>,
@@ -62,6 +50,7 @@ const iconPaths: Record<string, ReactNode> = {
   upload: <><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12" /></>,
   play: <path d="m8 5 12 7-12 7z" />,
   pause: <><path d="M8 5h3v14H8zM15 5h3v14h-3z" /></>,
+  stop: <rect x="6" y="6" width="12" height="12" rx="2" />,
   help: <><circle cx="12" cy="12" r="9" /><path d="M9.6 9a2.5 2.5 0 1 1 4.7 1.2c-.8 1.2-2.3 1.3-2.3 3M12 17h.01" /></>,
   bolt: <path d="m13 2-3 9H5l6 11 3-9h5z" />,
   logout: <><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" /></>,
@@ -79,6 +68,7 @@ const iconPaths: Record<string, ReactNode> = {
   mail: <><rect width="20" height="16" x="2" y="4" rx="2" /><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" /></>,
   refresh: <><path d="M3 12a9 9 0 0 1 15-6.7L21 8" /><path d="M21 3v5h-5" /><path d="M21 12a9 9 0 0 1-15 6.7L3 16" /><path d="M8 16H3v5" /></>,
   shield: <><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><path d="m9 12 2 2 4-4" /></>,
+  currency: <><path d="M6 3h12M6 8h12M6 13l8.5 8M6 13h3a4.5 4.5 0 0 0 0-9" /></>,
 }
 
 function Icon({ name, size = 18 }: { name: string; size?: number }) {
@@ -99,37 +89,39 @@ function Icon({ name, size = 18 }: { name: string; size?: number }) {
   )
 }
 
-function makeAnalysis(title: string, category: string, deadline: string, original: string): Brief {
+function makeAnalysis(title: string, category: string, deadline: string, original: string, clientName = 'Demo Client'): Brief {
   const sentences = original.split(/(?<=[.!?])\s+/).filter(Boolean)
-  const confirmed = sentences.filter((line) => /should|need|want|include|with|have|by friday|by \w+day/i.test(line))
-  const pages = original.match(/\b(homepage|home page|menu|contact page|about page|portfolio|gallery|checkout|product page|blog)\b/gi) ?? []
-  const vague = sentences.filter((line) => /\b(modern|nice|easy|simple|quick|soon|user-friendly|professional|intuitive)\b/i.test(line))
-  const unclear = vague.length ? vague : ['The preferred visual style and reference examples have not been specified.']
+  const confirmed = sentences.filter((line) => /should|need|want|include|with|have|by friday|by \w+day|responsive|mobile|desktop/i.test(line))
+  const pages = original.match(/\b(homepage|home page|menu|catalog|product catalog|services overview|contact page|contact inquiry form|about page|portfolio|gallery|checkout|product page|blog)\b/gi) ?? []
+  const vague = sentences.filter((line) => /\b(modern|nice|easy|simple|quick|soon|user-friendly|professional|intuitive|clean|smoothly)\b/i.test(line))
+  const unclear = vague.length ? vague : ['Preferred visual direction and reference sites have not been specified yet.']
   const missing = [
-    'Is the website expected to work on mobile devices?',
-    'Who will provide the brand assets, copy and product photography?',
-    'Which payment provider should online ordering use?',
+    'Who will provide final brand copy, logo files, and product photography?',
+    'Is online checkout required in phase one or inquiry-only?',
+    'Which hosting and domain credentials will be used for launch?',
   ]
   if (!deadline && /\bfriday\b/i.test(original)) missing[0] = 'Which Friday is the intended delivery date?'
   return {
     id: crypto.randomUUID(),
-    title: title.trim() || `${category} project`,
+    title: title.trim() || `${category} Redesign`,
+    clientName: clientName.trim() || 'Demo Client',
     category,
     deadline,
     original,
-    confirmed: confirmed.length ? confirmed : [`Client request received: ${original}`],
+    confirmed: confirmed.length ? confirmed : [`Client request captured: ${original}`],
     unclear,
     missing,
     deliverables: [...new Set(pages.map((page) => page[0].toUpperCase() + page.slice(1).toLowerCase()))].concat([
-      'Responsive website design and build',
-      'Online ordering experience',
+      'Responsive Layout & Design QA',
+      'Client Review & Handoff',
     ]),
     questions: [
-      'Could you share a couple of websites whose look and feel you like?',
-      'Will you provide product images, descriptions and brand assets?',
-      'Which payment methods should customers be able to use?',
+      'Could you share two reference websites whose look and feel match your vision?',
+      'Will your team provide final product images and written copy before kickoff?',
+      'Should contact inquiries route to a specific notification email?',
     ],
     status: 'Draft',
+    lifecycle: 'Analyzed',
     createdAt: new Date().toISOString(),
   }
 }
@@ -138,36 +130,60 @@ function computeCompleteness(brief: Brief): number {
   const positive = brief.confirmed.length + brief.deliverables.length + brief.questions.length
   const gaps = brief.unclear.length + brief.missing.length
   const raw = Math.round((positive / Math.max(1, positive + gaps)) * 100)
-  return brief.status === 'Confirmed' ? Math.max(88, Math.min(98, raw + 14)) : Math.max(54, Math.min(94, raw + 10))
+  return brief.status === 'Confirmed' ? Math.max(88, Math.min(98, raw + 14)) : Math.max(58, Math.min(94, raw + 10))
 }
 
 function readStore(): Store {
   try {
-    const saved = localStorage.getItem(storageKey)
-    if (saved) return { ...emptyStore, ...(JSON.parse(saved) as Store) }
+    const saved = localStorage.getItem(STORAGE_KEY)
+    if (saved) {
+      const parsed = JSON.parse(saved) as Store
+      return {
+        briefs: Array.isArray(parsed.briefs) ? parsed.briefs : [],
+        projects: Array.isArray(parsed.projects) ? parsed.projects : [],
+        activities: Array.isArray(parsed.activities) ? parsed.activities : [],
+      }
+    }
   } catch (error) {
-    console.error('Could not load saved BriefReady demo data.', error)
+    console.error('Could not load saved BriefFlow workspace data.', error)
   }
-  return emptyStore
+  return createInitialDemoStore()
 }
 
 function readPreferences() {
   try {
-    const saved = localStorage.getItem('briefready-demo-preferences-v1')
-    if (saved) return { clientName: 'Your client', clientEmail: '', ...(JSON.parse(saved) as { clientName?: string; clientEmail?: string }) }
+    const saved = localStorage.getItem(PREFS_KEY)
+    if (saved) {
+      return {
+        clientName: 'Demo Client',
+        clientEmail: 'client@example.com',
+        ...(JSON.parse(saved) as { clientName?: string; clientEmail?: string }),
+      }
+    }
   } catch (error) {
-    console.error('Could not load saved BriefReady preferences.', error)
+    console.error('Could not load saved BriefFlow preferences.', error)
   }
-  return { clientName: 'Your client', clientEmail: '' }
+  return { clientName: 'Demo Client', clientEmail: 'client@example.com' }
 }
 
 function readTheme(): 'dark' | 'light' {
   try {
-    return localStorage.getItem('briefready-theme') === 'light' ? 'light' : 'dark'
-  } catch (error) {
-    console.error('Could not load the selected color theme.', error)
-    return 'dark'
+    return localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light'
+  } catch {
+    return 'light'
   }
+}
+
+function getProjectHealth(project: Project, currentDate: Date): { status: ProjectStatus; tone: 'green' | 'amber' | 'red' } {
+  if (project.status === 'Completed') return { status: 'Completed', tone: 'green' }
+  if (project.status === 'On Hold') return { status: 'On Hold', tone: 'amber' }
+  if (project.status === 'At Risk') return { status: 'At Risk', tone: 'red' }
+  const done = project.tasks.filter((t) => t.status === 'Completed').length
+  const progress = project.tasks.length ? Math.round((done / project.tasks.length) * 100) : 0
+  const overdue = project.tasks.some((t) => t.status === 'Overdue')
+  const pastDue = project.deadline ? new Date(`${project.deadline}T23:59:59`) < currentDate && progress < 100 : false
+  if (overdue || pastDue) return { status: 'At Risk', tone: 'red' }
+  return { status: 'On Track', tone: 'green' }
 }
 
 function App() {
@@ -183,7 +199,7 @@ function AppRoutes() {
   const navigate = useNavigate()
   const [store, setStore] = useState<Store>(readStore)
   const [theme, setTheme] = useState<'dark' | 'light'>(readTheme)
-  const [activeProjectId, setActiveProjectId] = useState('')
+  const [activeProjectId, setActiveProjectId] = useState(() => readStore().projects[0]?.id ?? '')
   const [mobileOpen, setMobileOpen] = useState(false)
   const [profileOpen, setProfileOpen] = useState(false)
   const [notificationsOpen, setNotificationsOpen] = useState(false)
@@ -208,6 +224,7 @@ function AppRoutes() {
   const [editTaskId, setEditTaskId] = useState('')
   const [editTaskTitle, setEditTaskTitle] = useState('')
   const [invoiceOpen, setInvoiceOpen] = useState(false)
+  const [invoiceProjectId, setInvoiceProjectId] = useState('')
   const [invoiceName, setInvoiceName] = useState('')
   const [invoiceAmount, setInvoiceAmount] = useState('')
   const [invoiceDue, setInvoiceDue] = useState('')
@@ -220,17 +237,17 @@ function AppRoutes() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(storageKey, JSON.stringify(store))
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(store))
     } catch (error) {
-      console.error('Could not save BriefReady demo data.', error)
+      console.error('Could not save BriefFlow workspace data.', error)
     }
   }, [store])
 
   useEffect(() => {
     try {
-      localStorage.setItem('briefready-demo-preferences-v1', JSON.stringify(preferences))
+      localStorage.setItem(PREFS_KEY, JSON.stringify(preferences))
     } catch (error) {
-      console.error('Could not save BriefReady preferences.', error)
+      console.error('Could not save BriefFlow preferences.', error)
     }
   }, [preferences])
 
@@ -238,9 +255,9 @@ function AppRoutes() {
     document.documentElement.dataset.theme = theme
     document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#11111F' : '#FAFAFD')
     try {
-      localStorage.setItem('briefready-theme', theme)
-    } catch (error) {
-      console.error('Could not save the selected color theme.', error)
+      localStorage.setItem(THEME_KEY, theme)
+    } catch {
+      // ignore storage errors
     }
   }, [theme])
 
@@ -258,38 +275,53 @@ function AppRoutes() {
   const activeBrief = store.briefs.find((brief) => brief.id === activeBriefId)
   const currentProject = store.projects.find((project) => project.id === activeProjectId) ?? store.projects[0]
   const route = location.pathname
+
   const pageTitle = route.startsWith('/dashboard')
     ? 'Dashboard'
     : route.startsWith('/create')
       ? activeBrief
-        ? 'Brief review'
-        : 'Create a brief'
+        ? 'Brief Review'
+        : 'Create Brief'
       : route.startsWith('/briefs')
-        ? 'My briefs'
+        ? 'My Briefs'
         : route.startsWith('/projects/workspace')
-          ? currentProject?.name || 'Workspace'
+          ? currentProject?.name || 'Project Workspace'
           : route.startsWith('/projects')
             ? 'Projects'
-            : 'Settings'
+            : route.startsWith('/tasks')
+              ? 'Tasks'
+              : route.startsWith('/clients')
+                ? 'Clients'
+                : route.startsWith('/time-tracking')
+                  ? 'Time Tracking'
+                  : route.startsWith('/invoices')
+                    ? 'Invoices'
+                    : 'Settings'
 
-  const navItems = [
+  const workspaceNav = [
     ['Dashboard', '/dashboard', 'grid'],
     ['Create Brief', '/create', 'plus'],
     ['My Briefs', '/briefs', 'file'],
+  ] as const
+
+  const freelanceFlowNav = [
     ['Projects', '/projects', 'folder'],
-    ['Settings', '/settings', 'settings'],
-  ]
+    ['Tasks', '/tasks', 'tasks'],
+    ['Clients', '/clients', 'users'],
+    ['Time Tracking', '/time-tracking', 'clock'],
+    ['Invoices', '/invoices', 'invoice'],
+  ] as const
 
   const notifications = [
-    ...store.briefs.slice(0, 3).map((brief) => ({
+    ...store.briefs.slice(0, 2).map((brief) => ({
       id: brief.id,
-      title: brief.status === 'Confirmed' ? 'Brief confirmed' : 'Brief created',
+      title: brief.status === 'Confirmed' ? 'Brief approved' : 'Brief ready for review',
       detail: brief.title,
       path: '/briefs',
     })),
     ...store.projects.slice(0, 2).map((project) => ({
       id: project.id,
-      title: 'Project workspace created',
+      title: 'FreelanceFlow project active',
       detail: project.name,
       path: '/projects',
     })),
@@ -311,7 +343,7 @@ function AppRoutes() {
           }
         })
       },
-      { threshold: 0.1 },
+      { threshold: 0.08 },
     )
     targets.forEach((element) => observer.observe(element))
     return () => observer.disconnect()
@@ -331,6 +363,20 @@ function AppRoutes() {
     return () => document.removeEventListener('keydown', dismissOverlays)
   }, [])
 
+  const recordActivity = (kind: ActivityKind, titleText: string, detail: string) => {
+    const item: ActivityItem = {
+      id: crypto.randomUUID(),
+      kind,
+      title: titleText,
+      detail,
+      timeLabel: 'Just now',
+    }
+    setStore((prev) => ({
+      ...prev,
+      activities: [item, ...(prev.activities ?? [])].slice(0, 12),
+    }))
+  }
+
   const kpis = useMemo(() => {
     const allTasks = store.projects.flatMap((p) => p.tasks)
     const completedTasks = allTasks.filter((t) => t.status === 'Completed').length
@@ -344,9 +390,9 @@ function AppRoutes() {
 
     return [
       { label: 'Active Projects', value: `${store.projects.length}`, icon: 'folder', tone: 'purple', foot: 'FreelanceFlow workspaces' },
-      { label: 'Pending Briefs', value: `${pendingBriefs}`, icon: 'clock', tone: 'amber', foot: 'Awaiting review or approval' },
-      { label: 'Tasks Due', value: `${tasksDue}`, icon: 'bolt', tone: 'lavender', foot: 'Across active projects' },
-      { label: 'Completion Rate', value: `${completionRate}%`, icon: 'check', tone: 'green', foot: allTasks.length ? `${completedTasks} of ${allTasks.length} tasks done` : 'Overall milestone progress' },
+      { label: 'Pending Briefs', value: `${pendingBriefs}`, icon: 'clock', tone: 'amber', foot: 'Awaiting review & approval' },
+      { label: 'Tasks Due', value: `${tasksDue}`, icon: 'bolt', tone: 'lavender', foot: 'Across active deliverables' },
+      { label: 'Completion Rate', value: `${completionRate}%`, icon: 'check', tone: 'green', foot: allTasks.length ? `${completedTasks} of ${allTasks.length} tasks done` : 'Overall progress' },
     ]
   }, [store.briefs, store.projects])
 
@@ -356,11 +402,16 @@ function AppRoutes() {
       briefs: prev.briefs.map((brief) => (brief.id === id ? { ...brief, ...changes } : brief)),
     }))
 
-  const updateProject = (changes: Partial<Project>) =>
+  const updateProjectById = (projectId: string, changes: Partial<Project>) =>
     setStore((prev) => ({
       ...prev,
-      projects: prev.projects.map((project) => (project.id === currentProject?.id ? { ...project, ...changes } : project)),
+      projects: prev.projects.map((project) => (project.id === projectId ? { ...project, ...changes } : project)),
     }))
+
+  const updateProject = (changes: Partial<Project>) => {
+    if (!currentProject) return
+    updateProjectById(currentProject.id, changes)
+  }
 
   const navigateTo = (path: string) => {
     setMobileOpen(false)
@@ -375,18 +426,29 @@ function AppRoutes() {
     }
     setAnalyzing(true)
     setAnalysisProgress(8)
-    const progressTimer = window.setInterval(() => setAnalysisProgress((current) => Math.min(current + 11, 95)), 210)
+    const progressTimer = window.setInterval(() => setAnalysisProgress((current) => Math.min(current + 12, 96)), 200)
     window.setTimeout(() => {
       window.clearInterval(progressTimer)
       setAnalysisProgress(100)
-      const brief = makeAnalysis(title, category, deadline, request.trim())
-      setStore((prev) => ({ ...prev, briefs: [brief, ...prev.briefs] }))
+      const brief = makeAnalysis(title, category, deadline, request.trim(), clientName)
+      const clarifyItem: ActivityItem = {
+        id: crypto.randomUUID(),
+        kind: 'clarification',
+        title: 'AI brief analyzed',
+        detail: `${brief.title} · ${brief.unclear.length} unclear items flagged`,
+        timeLabel: 'Just now',
+      }
+      setStore((prev) => ({
+        ...prev,
+        briefs: [brief, ...prev.briefs],
+        activities: [clarifyItem, ...(prev.activities ?? [])].slice(0, 12),
+      }))
       setActiveBriefId(brief.id)
       setEditing(false)
       setApprovalStage(null)
       setAnalyzing(false)
-      setToast('Your draft brief is ready to review.')
-    }, 2100)
+      setToast('BriefReady AI structured your client request.')
+    }, 1900)
   }
 
   const startNewBrief = () => {
@@ -401,49 +463,97 @@ function AppRoutes() {
 
   const confirmBrief = () => {
     if (!activeBrief) return
-    updateBrief(activeBrief.id, { status: 'Confirmed' })
-    setToast('Brief approved. Ready to create your FreelanceFlow project.')
+    updateBrief(activeBrief.id, { status: 'Confirmed', lifecycle: 'Approved' })
+    recordActivity('approved', 'Brief approved', `${activeBrief.title} · ${activeBrief.clientName || clientName}`)
+    setToast('Brief approved. Ready to launch your FreelanceFlow project.')
   }
 
   const regenerateBrief = () => {
     if (!activeBrief) return
-    const refreshed = makeAnalysis(activeBrief.title, activeBrief.category, activeBrief.deadline, activeBrief.original)
-    updateBrief(activeBrief.id, { ...refreshed, id: activeBrief.id, status: activeBrief.status, createdAt: activeBrief.createdAt })
-    setToast('Analysis regenerated from your original request.')
+    const refreshed = makeAnalysis(activeBrief.title, activeBrief.category, activeBrief.deadline, activeBrief.original, activeBrief.clientName)
+    updateBrief(activeBrief.id, {
+      ...refreshed,
+      id: activeBrief.id,
+      status: activeBrief.status,
+      lifecycle: activeBrief.status === 'Confirmed' ? 'Approved' : 'Reviewed',
+      createdAt: activeBrief.createdAt,
+    })
+    setToast('BriefReady AI refreshed the analysis from your original request.')
   }
 
   const createProject = (showTransition = true) => {
     if (!activeBrief) return
-    if (activeBrief.status !== 'Confirmed') {
-      updateBrief(activeBrief.id, { status: 'Confirmed' })
+    const existingProject = store.projects.find((p) => p.briefId === activeBrief.id || p.id === activeBrief.projectId)
+    if (existingProject) {
+      setActiveProjectId(existingProject.id)
+      setWorkspaceTab('Overview')
+      navigateTo('/projects/workspace')
+      return
     }
     const priorities: TaskPriority[] = ['High', 'Medium', 'Low']
+    const projectId = crypto.randomUUID()
     const project: Project = {
-      id: crypto.randomUUID(),
+      id: projectId,
       name: activeBrief.title,
       description: activeBrief.original,
       deadline: activeBrief.deadline,
-      client: clientName.trim() || 'Your client',
-      email: clientEmail,
+      client: activeBrief.clientName?.trim() || clientName.trim() || 'Demo Client',
+      email: clientEmail || 'client@example.com',
+      status: 'On Track',
+      budgetTotal: 45000,
+      budgetSpent: 0,
+      briefId: activeBrief.id,
       tasks: activeBrief.deliverables.map((item, idx) => ({
         id: crypto.randomUUID(),
         title: item,
         status: 'To Do',
         priority: priorities[idx % priorities.length],
+        deadline: activeBrief.deadline || undefined,
+        assignee: DEMO_ACCOUNT.name,
+        sourceDeliverable: item,
       })),
       files: [],
       invoices: [],
       seconds: 0,
+      sessionSeconds: 0,
+      timeEntries: [],
     }
     setActiveProjectId(project.id)
     setWorkspaceTab('Overview')
-    setStore((prev) => ({ ...prev, projects: [project, ...prev.projects] }))
+    setStore((prev) => ({
+      ...prev,
+      briefs: prev.briefs.map((b) =>
+        b.id === activeBrief.id ? { ...b, status: 'Confirmed', lifecycle: 'Project Created', projectId } : b,
+      ),
+      projects: [project, ...prev.projects],
+      activities: [
+        {
+          id: crypto.randomUUID(),
+          kind: 'project' as const,
+          title: 'Project created',
+          detail: `${project.name} · ${project.tasks.length} tasks generated`,
+          timeLabel: 'Just now',
+        },
+        ...(activeBrief.status !== 'Confirmed'
+          ? [
+              {
+                id: crypto.randomUUID(),
+                kind: 'approved' as const,
+                title: 'Brief approved',
+                detail: `${activeBrief.title} · ${project.client}`,
+                timeLabel: 'Just now',
+              },
+            ]
+          : []),
+        ...(prev.activities ?? []),
+      ].slice(0, 12),
+    }))
     if (showTransition) {
       setApprovalStage(1)
-      window.setTimeout(() => setApprovalStage(2), 380)
-      window.setTimeout(() => setApprovalStage(3), 760)
-      window.setTimeout(() => setApprovalStage(4), 1140)
-      setToast('Brief approved and FreelanceFlow workspace prepared.')
+      window.setTimeout(() => setApprovalStage(2), 340)
+      window.setTimeout(() => setApprovalStage(3), 680)
+      window.setTimeout(() => setApprovalStage(4), 1020)
+      setToast('FreelanceFlow project workspace created.')
     } else {
       setToast('Project workspace created.')
       navigateTo('/projects/workspace')
@@ -456,8 +566,7 @@ function AppRoutes() {
     try {
       await navigator.clipboard.writeText(text)
       setToast('Brief copied to clipboard.')
-    } catch (error) {
-      console.error('Clipboard access failed.', error)
+    } catch {
       setToast('Clipboard access is unavailable in this browser.')
     }
   }
@@ -483,7 +592,7 @@ function AppRoutes() {
               const reordered = [...values]
               const [moved] = reordered.splice(draggingItem.index, 1)
               reordered.splice(index, 0, moved)
-              updateBrief(activeBrief.id, { [field]: reordered })
+              updateBrief(activeBrief.id, { [field]: reordered, lifecycle: activeBrief.status === 'Confirmed' ? 'Approved' : 'Reviewed' })
               setDraggingItem(null)
             }}
             onDragEnd={() => setDraggingItem(null)}
@@ -495,11 +604,15 @@ function AppRoutes() {
               aria-label={`${label} ${index + 1}`}
               value={value}
               onChange={(event) =>
-                updateBrief(activeBrief.id, { [field]: values.map((entry, i) => (i === index ? event.target.value : entry)) })
+                updateBrief(activeBrief.id, {
+                  [field]: values.map((entry, i) => (i === index ? event.target.value : entry)),
+                  lifecycle: activeBrief.status === 'Confirmed' ? 'Approved' : 'Reviewed',
+                })
               }
             />
             <button
               className="icon-btn danger"
+              aria-label={`Remove ${label} ${index + 1}`}
               title="Remove item"
               onClick={() => updateBrief(activeBrief.id, { [field]: values.filter((_, i) => i !== index) })}
             >
@@ -514,45 +627,140 @@ function AppRoutes() {
     )
   }
 
-  const updateTask = (taskId: string, changes: Partial<Task>) =>
-    currentProject && updateProject({ tasks: currentProject.tasks.map((task) => (task.id === taskId ? { ...task, ...changes } : task)) })
+  const updateTask = (taskId: string, changes: Partial<Task>, targetProjectId?: string) => {
+    const pid = targetProjectId ?? currentProject?.id
+    if (!pid) return
+    const targetProject = store.projects.find((p) => p.id === pid)
+    if (!targetProject) return
+    const existingTask = targetProject.tasks.find((t) => t.id === taskId)
+    updateProjectById(pid, {
+      tasks: targetProject.tasks.map((task) => (task.id === taskId ? { ...task, ...changes } : task)),
+    })
+    if (changes.status === 'Completed' && existingTask && existingTask.status !== 'Completed') {
+      recordActivity('task', `${existingTask.title} completed`, targetProject.name)
+    }
+  }
 
-  const addTask = (event: FormEvent) => {
+  const addTask = (event: FormEvent, targetProjectId?: string) => {
     event.preventDefault()
-    if (!taskDraft.trim() || !currentProject) return
-    updateProject({
-      tasks: [{ id: crypto.randomUUID(), title: taskDraft.trim(), status: 'To Do', priority: taskPriorityDraft }, ...currentProject.tasks],
+    const pid = targetProjectId ?? currentProject?.id
+    if (!taskDraft.trim() || !pid) return
+    const targetProject = store.projects.find((p) => p.id === pid)
+    if (!targetProject) return
+    updateProjectById(pid, {
+      tasks: [
+        {
+          id: crypto.randomUUID(),
+          title: taskDraft.trim(),
+          status: 'To Do',
+          priority: taskPriorityDraft,
+          deadline: targetProject.deadline || undefined,
+          assignee: DEMO_ACCOUNT.name,
+        },
+        ...targetProject.tasks,
+      ],
     })
     setTaskDraft('')
-    setToast('Task added to your project.')
+    setToast('Task added to project.')
+  }
+
+  const openInvoiceModal = (targetProjectId?: string) => {
+    setInvoiceProjectId(targetProjectId ?? currentProject?.id ?? store.projects[0]?.id ?? '')
+    setInvoiceOpen(true)
   }
 
   const addInvoice = (event: FormEvent) => {
     event.preventDefault()
-    if (!invoiceName.trim() || !Number(invoiceAmount) || !currentProject) {
-      setToast('Enter an invoice name and a valid amount.')
+    const targetProject = store.projects.find((p) => p.id === (invoiceProjectId || currentProject?.id))
+    if (!invoiceName.trim() || !Number(invoiceAmount) || !targetProject) {
+      setToast('Select a project and enter an invoice title and amount.')
       return
     }
-    updateProject({
-      invoices: [...currentProject.invoices, { name: invoiceName.trim(), amount: Number(invoiceAmount), status: 'Pending', due: invoiceDue }],
+    const nextNum = `#INV-${String(store.projects.reduce((sum, p) => sum + p.invoices.length, 0) + 1).padStart(3, '0')}`
+    const amountNum = Number(invoiceAmount)
+    updateProjectById(targetProject.id, {
+      invoices: [
+        ...targetProject.invoices,
+        {
+          id: crypto.randomUUID(),
+          number: nextNum,
+          name: invoiceName.trim(),
+          amount: amountNum,
+          status: 'Draft',
+          due: invoiceDue,
+        },
+      ],
     })
+    recordActivity('invoice', 'Invoice created', `${nextNum} · ${formatCurrency(amountNum)} for ${targetProject.client}`)
     setInvoiceOpen(false)
     setInvoiceName('')
     setInvoiceAmount('')
     setInvoiceDue('')
-    setToast('Invoice added.')
+    setToast(`Invoice ${nextNum} added.`)
   }
 
-  const secondsElapsed = currentProject?.seconds ?? 0
+  const getSessionElapsed = (project?: Project) => {
+    if (!project) return 0
+    const baseSession = project.sessionSeconds ?? 0
+    const liveDelta = project.timerStartedAt ? Math.max(0, Math.floor((now - Number(project.timerStartedAt)) / 1000)) : 0
+    return baseSession + liveDelta
+  }
+
+  const startProjectTimer = (project: Project, taskTitle?: string) => {
+    if (project.timerStartedAt) return
+    updateProjectById(project.id, {
+      timerStartedAt: String(Date.now()),
+      activeTaskId: project.tasks.find((t) => t.title === taskTitle)?.id ?? project.activeTaskId,
+    })
+    setToast('Timer started.')
+  }
+
+  const pauseProjectTimer = (project: Project) => {
+    if (!project.timerStartedAt) return
+    const delta = Math.max(0, Math.floor((Date.now() - Number(project.timerStartedAt)) / 1000))
+    updateProjectById(project.id, {
+      sessionSeconds: (project.sessionSeconds ?? 0) + delta,
+      timerStartedAt: undefined,
+    })
+    setToast('Timer paused.')
+  }
+
+  const stopAndSaveProjectTimer = (project: Project, taskTitle?: string) => {
+    const sessionTotal = getSessionElapsed(project)
+    if (sessionTotal <= 0) {
+      updateProjectById(project.id, { timerStartedAt: undefined, sessionSeconds: 0 })
+      return
+    }
+    const label = taskTitle || project.tasks.find((t) => t.id === project.activeTaskId)?.title || 'Project work'
+    const entry = {
+      id: crypto.randomUUID(),
+      taskTitle: label,
+      durationSeconds: sessionTotal,
+      dateLabel: 'Today',
+    }
+    updateProjectById(project.id, {
+      seconds: project.seconds + sessionTotal,
+      sessionSeconds: 0,
+      timerStartedAt: undefined,
+      timeEntries: [entry, ...(project.timeEntries ?? [])],
+    })
+    recordActivity('time', `${formatHoursCompact(sessionTotal)} time tracked`, `${label} · ${project.name}`)
+    setToast(`${formatHoursCompact(sessionTotal)} logged to ${project.name}.`)
+  }
+
+  const currentSessionSeconds = getSessionElapsed(currentProject)
+  const currentTotalSeconds = (currentProject?.seconds ?? 0) + currentSessionSeconds
   const timerActive = Boolean(currentProject?.timerStartedAt)
-  const totalElapsed = secondsElapsed + (timerActive && currentProject && now ? Math.max(0, Math.floor((now - Number(currentProject.timerStartedAt)) / 1000)) : 0)
-  const shownElapsed = `${String(Math.floor(totalElapsed / 3600)).padStart(2, '0')}:${String(Math.floor((totalElapsed % 3600) / 60)).padStart(2, '0')}:${String(totalElapsed % 60).padStart(2, '0')}`
-  const visibleBriefs = store.briefs.filter((brief) => `${brief.title} ${brief.category} ${brief.status}`.toLowerCase().includes(search.toLowerCase()))
+  const shownSession = formatHms(currentSessionSeconds)
+  const shownTotal = formatHms(currentTotalSeconds)
+
+  const visibleBriefs = store.briefs.filter((brief) => `${brief.title} ${brief.category} ${brief.status} ${brief.clientName ?? ''}`.toLowerCase().includes(search.toLowerCase()))
   const visibleProjects = store.projects.filter((project) => `${project.name} ${project.client}`.toLowerCase().includes(search.toLowerCase()))
 
   const toggleTheme = () => setTheme((current) => (current === 'dark' ? 'light' : 'dark'))
+
   if (route === '/' || route === '/about') return <Landing navigateTo={navigateTo} theme={theme} toggleTheme={toggleTheme} />
-  if (route === '/auth')
+  if (route === '/auth') {
     return (
       <AuthPage
         mode={new URLSearchParams(location.search).get('mode') === 'signup' ? 'signup' : 'login'}
@@ -561,6 +769,12 @@ function AppRoutes() {
         navigateTo={navigateTo}
       />
     )
+  }
+
+  const isRouteActive = (path: string) => {
+    if (path === '/projects') return route === '/projects' || route.startsWith('/projects/workspace')
+    return route === path
+  }
 
   return (
     <div className="app-shell">
@@ -571,65 +785,99 @@ function AppRoutes() {
             <Icon name="spark" size={20} />
           </span>
           <span>
-            brief<span className="brand-strong">ready</span>
-            <small>by FreelanceFlow</small>
+            Brief<span className="brand-strong">Flow</span>
+            <small>AI Requirement Intelligence</small>
           </span>
         </Link>
-        <div className="workspace-label">WORKSPACE</div>
-        <nav className="side-nav" aria-label="Main navigation">
-          {navItems.map(([label, path, icon]) => (
-            <Link
-              key={path}
-              to={path}
-              onClick={(event) => {
-                setMobileOpen(false)
-                if (label === 'Create Brief') {
-                  event.preventDefault()
-                  startNewBrief()
-                }
-              }}
-              className={`nav-link ${route === path || (label === 'Projects' && route.startsWith('/projects')) ? 'nav-active' : ''}`}
-            >
-              <Icon name={icon} />
-              <span>{label}</span>
-              {label === 'My Briefs' && store.briefs.length > 0 && <span className="nav-count">{store.briefs.length}</span>}
-              {label === 'Projects' && store.projects.length > 0 && <span className="nav-count">{store.projects.length}</span>}
+
+        <div className="sidebar-scroll">
+          <div className="workspace-label">WORKSPACE</div>
+          <nav className="side-nav" aria-label="BriefReady Workspace Navigation">
+            {workspaceNav.map(([label, path, icon]) => (
+              <Link
+                key={path}
+                to={path}
+                onClick={(event) => {
+                  setMobileOpen(false)
+                  if (label === 'Create Brief') {
+                    event.preventDefault()
+                    startNewBrief()
+                  }
+                }}
+                className={`nav-link ${isRouteActive(path) ? 'nav-active' : ''}`}
+              >
+                <Icon name={icon} />
+                <span>{label}</span>
+                {label === 'My Briefs' && store.briefs.length > 0 && <span className="nav-count">{store.briefs.length}</span>}
+              </Link>
+            ))}
+          </nav>
+
+          <div className="workspace-label">FREELANCEFLOW</div>
+          <nav className="side-nav" aria-label="FreelanceFlow Project Navigation">
+            {freelanceFlowNav.map(([label, path, icon]) => (
+              <Link
+                key={path}
+                to={path}
+                onClick={() => setMobileOpen(false)}
+                className={`nav-link ${isRouteActive(path) ? 'nav-active' : ''}`}
+              >
+                <Icon name={icon} />
+                <span>{label}</span>
+                {label === 'Projects' && store.projects.length > 0 && <span className="nav-count">{store.projects.length}</span>}
+              </Link>
+            ))}
+          </nav>
+
+          <div className="workspace-label">SETTINGS</div>
+          <nav className="side-nav" aria-label="Settings Navigation">
+            <Link to="/settings" onClick={() => setMobileOpen(false)} className={`nav-link ${isRouteActive('/settings') ? 'nav-active' : ''}`}>
+              <Icon name="settings" />
+              <span>Settings</span>
             </Link>
-          ))}
-        </nav>
+          </nav>
+        </div>
+
         <div className="sidebar-bottom">
           <div className="help-card">
-            <span className="help-icon">
-              <Icon name="help" size={17} />
-            </span>
-            <strong>Need a hand?</strong>
-            <p>Make every client brief a clear path forward.</p>
+            <div className="sidebar-layers">
+              <div>
+                <strong>BriefReady</strong>
+                <small>AI Requirement Intelligence</small>
+              </div>
+              <span className="sidebar-layer-arrow" aria-hidden="true">→</span>
+              <div>
+                <strong>FreelanceFlow</strong>
+                <small>Project Execution</small>
+              </div>
+            </div>
             <button
               className="help-link"
-              onClick={() => setToast('Tip: start with a client request, review AI findings, then approve to launch FreelanceFlow.')}
+              onClick={() => setToast('Workflow: Request → BriefReady AI → Review & Approve → FreelanceFlow Project.')}
             >
-              Quick tip <Icon name="arrow" size={14} />
+              View workflow <Icon name="arrow" size={14} />
             </button>
           </div>
           <div className="profile-row">
-            <span className="avatar">FF</span>
+            <span className="avatar">{DEMO_ACCOUNT.initials}</span>
             <span className="profile-info">
-              <strong>Freelance creator</strong>
-              <small>Demo workspace</small>
+              <strong>{DEMO_ACCOUNT.name}</strong>
+              <small>{DEMO_ACCOUNT.workspace}</small>
             </span>
-            <button className="icon-btn" title="Settings" onClick={() => navigateTo('/settings')}>
+            <button className="icon-btn" title="Settings" aria-label="Open settings" onClick={() => navigateTo('/settings')}>
               <Icon name="settings" size={17} />
             </button>
           </div>
         </div>
       </aside>
+
       <main className="main-area">
         <header className="topbar">
           <button className="mobile-menu icon-btn" aria-label="Open navigation" onClick={() => setMobileOpen(true)}>
             <Icon name="menu" />
           </button>
           <div className="breadcrumb">
-            Workspace <Icon name="chevron" size={14} />
+            {DEMO_ACCOUNT.workspace} <Icon name="chevron" size={14} />
             <strong>{pageTitle}</strong>
           </div>
           <div className="topbar-right">
@@ -638,11 +886,16 @@ function AppRoutes() {
               role="search"
               onSubmit={(event) => {
                 event.preventDefault()
-                navigateTo('/briefs')
+                navigateTo(route.startsWith('/projects') ? '/projects' : '/briefs')
               }}
             >
               <Icon name="search" size={16} />
-              <input aria-label="Search briefs" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search briefs & projects..." />
+              <input
+                aria-label="Search briefs and projects"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder="Search briefs & projects..."
+              />
               <kbd>↵</kbd>
             </form>
             <button
@@ -672,8 +925,8 @@ function AppRoutes() {
                   <section className="topbar-popover notification-popover">
                     <div className="popover-heading">
                       <span>
-                        <strong>Recent activity</strong>
-                        <small>Updates from this demo workspace</small>
+                        <strong>Workspace updates</strong>
+                        <small>BriefReady &amp; FreelanceFlow</small>
                       </span>
                       <button className="text-button" onClick={() => setReadNotificationFingerprint(notificationFingerprint)}>
                         Mark read
@@ -699,7 +952,7 @@ function AppRoutes() {
                         </button>
                       ))
                     ) : (
-                      <div className="popover-empty">New brief and project updates will appear here.</div>
+                      <div className="popover-empty">Brief and project updates will appear here.</div>
                     )}
                   </section>
                 </>
@@ -715,7 +968,7 @@ function AppRoutes() {
                   setNotificationsOpen(false)
                 }}
               >
-                FF
+                {DEMO_ACCOUNT.initials}
                 <Icon name="chevronDown" size={13} />
               </button>
               {profileOpen && (
@@ -723,10 +976,10 @@ function AppRoutes() {
                   <button className="dropdown-dismiss" aria-label="Close profile menu" onClick={() => setProfileOpen(false)} />
                   <section className="topbar-popover profile-popover">
                     <div className="profile-popover-head">
-                      <span className="top-avatar">FF</span>
+                      <span className="top-avatar">{DEMO_ACCOUNT.initials}</span>
                       <span>
-                        <strong>Freelance creator</strong>
-                        <small>Demo workspace</small>
+                        <strong>{DEMO_ACCOUNT.name}</strong>
+                        <small>{DEMO_ACCOUNT.email}</small>
                       </span>
                     </div>
                     <button
@@ -736,7 +989,7 @@ function AppRoutes() {
                         navigateTo('/settings#profile')
                       }}
                     >
-                      <Icon name="user" size={16} /> My Profile
+                      <Icon name="user" size={16} /> Workspace Profile
                     </button>
                     <button
                       className="profile-menu-item"
@@ -745,7 +998,7 @@ function AppRoutes() {
                         navigateTo('/settings#account')
                       }}
                     >
-                      <Icon name="settings" size={16} /> Account Settings
+                      <Icon name="settings" size={16} /> Account
                     </button>
                     <button
                       className="profile-menu-item"
@@ -754,16 +1007,16 @@ function AppRoutes() {
                         navigateTo('/settings#preferences')
                       }}
                     >
-                      <Icon name="sun" size={16} /> Preferences
+                      <Icon name="sun" size={16} /> Appearance &amp; Preferences
                     </button>
                     <button
                       className="profile-menu-item"
                       onClick={() => {
                         setProfileOpen(false)
-                        setToast('Help: create a brief, review AI findings, then approve it to open a FreelanceFlow workspace.')
+                        setToast('Workflow: Create Brief → Review & Approve → Launch FreelanceFlow Project.')
                       }}
                     >
-                      <Icon name="help" size={16} /> Help &amp; Support
+                      <Icon name="help" size={16} /> Workflow Guide
                     </button>
                     <div className="popover-divider" />
                     <button
@@ -773,7 +1026,7 @@ function AppRoutes() {
                         setLogoutDialog(true)
                       }}
                     >
-                      <Icon name="logout" size={16} /> Logout
+                      <Icon name="logout" size={16} /> Exit Demo Workspace
                     </button>
                   </section>
                 </>
@@ -781,6 +1034,7 @@ function AppRoutes() {
             </div>
           </div>
         </header>
+
         <div className="page-content page-transition">
           <Routes>
             <Route
@@ -790,10 +1044,12 @@ function AppRoutes() {
                   kpis={kpis}
                   briefs={store.briefs}
                   projects={store.projects}
-                  navigateTo={(path, projectId) => {
+                  activities={store.activities ?? []}
+                  currentDate={new Date(now)}
+                  navigateTo={(path, projectId, tab) => {
                     if (projectId) {
                       setActiveProjectId(projectId)
-                      setWorkspaceTab('Overview')
+                      setWorkspaceTab(tab ?? 'Overview')
                     }
                     navigateTo(path)
                   }}
@@ -822,11 +1078,15 @@ function AppRoutes() {
                     analyze={analyze}
                     analyzing={analyzing}
                     analysisProgress={analysisProgress}
-                    setRequestExample={() => setRequest(example)}
+                    setRequestExample={() => {
+                      setTitle('Website Redesign')
+                      setRequest(EXAMPLE_REQUEST)
+                    }}
                   />
                 ) : (
                   <BriefPage
                     brief={activeBrief}
+                    projects={store.projects}
                     editing={editing}
                     setEditing={setEditing}
                     updateBrief={updateBrief}
@@ -837,6 +1097,9 @@ function AppRoutes() {
                     createProject={() => createProject(true)}
                     approvalStage={approvalStage}
                     openWorkspace={() => {
+                      const linkedProject = store.projects.find((p) => p.briefId === activeBrief.id || p.id === activeBrief.projectId)
+                      if (linkedProject) setActiveProjectId(linkedProject.id)
+                      setWorkspaceTab('Overview')
                       setApprovalStage(null)
                       navigateTo('/projects/workspace')
                     }}
@@ -858,6 +1121,7 @@ function AppRoutes() {
               element={
                 <BriefsPage
                   briefs={visibleBriefs}
+                  projects={store.projects}
                   search={search}
                   setSearch={setSearch}
                   openBrief={(id) => {
@@ -874,6 +1138,7 @@ function AppRoutes() {
               element={
                 <ProjectsPage
                   projects={visibleProjects}
+                  currentDate={new Date(now)}
                   search={search}
                   setSearch={setSearch}
                   navigateTo={(path, projectId) => {
@@ -897,7 +1162,7 @@ function AppRoutes() {
                     tab={workspaceTab}
                     setTab={setWorkspaceTab}
                     updateProject={updateProject}
-                    addTask={addTask}
+                    addTask={(e) => addTask(e, currentProject.id)}
                     taskDraft={taskDraft}
                     setTaskDraft={setTaskDraft}
                     taskPriorityDraft={taskPriorityDraft}
@@ -906,23 +1171,120 @@ function AppRoutes() {
                     setEditTaskId={setEditTaskId}
                     editTaskTitle={editTaskTitle}
                     setEditTaskTitle={setEditTaskTitle}
-                    updateTask={updateTask}
-                    elapsed={shownElapsed}
-                    totalSeconds={totalElapsed}
+                    updateTask={(id, changes) => updateTask(id, changes, currentProject.id)}
+                    sessionElapsed={shownSession}
+                    totalElapsed={shownTotal}
+                    totalSeconds={currentTotalSeconds}
+                    sessionSeconds={currentSessionSeconds}
                     timerActive={timerActive}
+                    onStartTimer={() => startProjectTimer(currentProject)}
+                    onPauseTimer={() => pauseProjectTimer(currentProject)}
+                    onStopTimer={() => stopAndSaveProjectTimer(currentProject)}
                     setToast={setToast}
-                    openInvoice={() => setInvoiceOpen(true)}
+                    openInvoice={() => openInvoiceModal(currentProject.id)}
                     openScopeModal={() => setScopeModalOpen(true)}
                     navigateTo={navigateTo}
                   />
                 ) : (
                   <EmptyState
-                    title="No project workspace yet"
-                    body="Approve a brief to turn it into a FreelanceFlow project workspace."
-                    action="Create a brief"
+                    title="No projects yet"
+                    body="Approve a brief to launch your first FreelanceFlow workspace."
+                    action="Create Brief"
                     onAction={startNewBrief}
                   />
                 )
+              }
+            />
+            <Route
+              path="/tasks"
+              element={
+                <GlobalTasksPage
+                  projects={store.projects}
+                  taskDraft={taskDraft}
+                  setTaskDraft={setTaskDraft}
+                  taskPriorityDraft={taskPriorityDraft}
+                  setTaskPriorityDraft={setTaskPriorityDraft}
+                  onAddTask={addTask}
+                  onUpdateTask={updateTask}
+                  onDeleteTask={(projectId, taskId) => {
+                    const p = store.projects.find((item) => item.id === projectId)
+                    if (p) updateProjectById(projectId, { tasks: p.tasks.filter((t) => t.id !== taskId) })
+                  }}
+                  openProject={(projectId) => {
+                    setActiveProjectId(projectId)
+                    setWorkspaceTab('Tasks')
+                    navigateTo('/projects/workspace')
+                  }}
+                  startNewBrief={startNewBrief}
+                />
+              }
+            />
+            <Route
+              path="/clients"
+              element={
+                <ClientsPage
+                  projects={store.projects}
+                  openProject={(projectId) => {
+                    setActiveProjectId(projectId)
+                    setWorkspaceTab('Client')
+                    navigateTo('/projects/workspace')
+                  }}
+                  onUpdateClient={(prevClientName, newName, newEmail) => {
+                    setStore((prev) => ({
+                      ...prev,
+                      projects: prev.projects.map((p) =>
+                        p.client === prevClientName ? { ...p, client: newName || p.client, email: newEmail } : p,
+                      ),
+                    }))
+                    setToast('Client contact updated.')
+                  }}
+                  startNewBrief={startNewBrief}
+                />
+              }
+            />
+            <Route
+              path="/time-tracking"
+              element={
+                <GlobalTimeTrackingPage
+                  projects={store.projects}
+                  selectedProjectId={currentProject?.id ?? ''}
+                  onSelectProject={(id) => setActiveProjectId(id)}
+                  getSessionElapsed={getSessionElapsed}
+                  onStart={startProjectTimer}
+                  onPause={pauseProjectTimer}
+                  onStop={stopAndSaveProjectTimer}
+                  onSelectTask={(projectId, taskId) => updateProjectById(projectId, { activeTaskId: taskId })}
+                  startNewBrief={startNewBrief}
+                />
+              }
+            />
+            <Route
+              path="/invoices"
+              element={
+                <GlobalInvoicesPage
+                  projects={store.projects}
+                  onCycleStatus={(projectId, invoiceIdx, nextStatus) => {
+                    const target = store.projects.find((p) => p.id === projectId)
+                    if (!target) return
+                    updateProjectById(projectId, {
+                      invoices: target.invoices.map((inv, idx) => (idx === invoiceIdx ? { ...inv, status: nextStatus } : inv)),
+                    })
+                  }}
+                  onDeleteInvoice={(projectId, invoiceIdx) => {
+                    const target = store.projects.find((p) => p.id === projectId)
+                    if (!target) return
+                    updateProjectById(projectId, {
+                      invoices: target.invoices.filter((_, idx) => idx !== invoiceIdx),
+                    })
+                  }}
+                  openInvoiceModal={openInvoiceModal}
+                  openProject={(projectId) => {
+                    setActiveProjectId(projectId)
+                    setWorkspaceTab('Invoices')
+                    navigateTo('/projects/workspace')
+                  }}
+                  startNewBrief={startNewBrief}
+                />
               }
             />
             <Route
@@ -932,14 +1294,27 @@ function AppRoutes() {
                   saved={settingsSaved}
                   onSave={() => {
                     setSettingsSaved(true)
-                    setToast('Your preferences are saved in this browser.')
+                    setToast('Preferences saved in Demo Workspace.')
                   }}
                   onName={setClientName}
                   name={clientName}
                   email={clientEmail}
                   onEmail={setClientEmail}
                   theme={theme}
-                  toggleTheme={toggleTheme}
+                  onSelectTheme={setTheme}
+                  onResetDemo={() => {
+                    const fresh = createInitialDemoStore()
+                    setStore(fresh)
+                    setActiveProjectId(fresh.projects[0]?.id ?? '')
+                    setActiveBriefId('')
+                    setToast('Demo Workspace restored to initial sample records.')
+                  }}
+                  onClearWorkspace={() => {
+                    setStore({ briefs: [], projects: [], activities: [] })
+                    setActiveProjectId('')
+                    setActiveBriefId('')
+                    setToast('Workspace cleared. Create a brief to start fresh.')
+                  }}
                 />
               }
             />
@@ -950,6 +1325,7 @@ function AppRoutes() {
           </Routes>
         </div>
       </main>
+
       {toast && (
         <div role="status" className="toast">
           <span className="toast-check">
@@ -961,6 +1337,7 @@ function AppRoutes() {
           </button>
         </div>
       )}
+
       {invoiceOpen && (
         <div
           className="modal-backdrop"
@@ -971,7 +1348,7 @@ function AppRoutes() {
           <form className="modal-card" onSubmit={addInvoice}>
             <div className="modal-head">
               <div>
-                <span className="eyebrow">PROJECT FINANCES</span>
+                <span className="eyebrow">FREELANCEFLOW BILLING</span>
                 <h2>New invoice</h2>
               </div>
               <button type="button" className="icon-btn" aria-label="Close dialog" onClick={() => setInvoiceOpen(false)}>
@@ -979,12 +1356,22 @@ function AppRoutes() {
               </button>
             </div>
             <label className="field-label">
-              Invoice name
-              <input required value={invoiceName} onChange={(event) => setInvoiceName(event.target.value)} placeholder="e.g. Initial design deposit" />
+              Project
+              <select value={invoiceProjectId} onChange={(e) => setInvoiceProjectId(e.target.value)} required>
+                {store.projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.client})
+                  </option>
+                ))}
+              </select>
             </label>
             <label className="field-label">
-              Amount (USD)
-              <input required type="number" min="0.01" step="0.01" value={invoiceAmount} onChange={(event) => setInvoiceAmount(event.target.value)} placeholder="0.00" />
+              Invoice description
+              <input required value={invoiceName} onChange={(event) => setInvoiceName(event.target.value)} placeholder="e.g. Website Redesign — Milestone 2" />
+            </label>
+            <label className="field-label">
+              Amount (INR ₹)
+              <input required type="number" min="1" step="1" value={invoiceAmount} onChange={(event) => setInvoiceAmount(event.target.value)} placeholder="45000" />
             </label>
             <label className="field-label">
               Due date
@@ -995,12 +1382,13 @@ function AppRoutes() {
                 Cancel
               </button>
               <button type="submit" className="btn btn-primary">
-                Add invoice <Icon name="arrow" size={16} />
+                Create invoice <Icon name="arrow" size={16} />
               </button>
             </div>
           </form>
         </div>
       )}
+
       {scopeModalOpen && (
         <div
           className="modal-backdrop"
@@ -1011,7 +1399,7 @@ function AppRoutes() {
           <section className="modal-card scope-dialog" role="dialog" aria-modal="true" aria-labelledby="scope-title">
             <div className="modal-head">
               <div>
-                <span className="eyebrow">SCOPE CHANGE PREVIEW</span>
+                <span className="eyebrow">BRIEFREADY SCOPE GUARD</span>
                 <h2 id="scope-title">Potential scope change detected</h2>
               </div>
               <button type="button" className="icon-btn" aria-label="Close dialog" onClick={() => setScopeModalOpen(false)}>
@@ -1024,12 +1412,8 @@ function AppRoutes() {
               </span>
               <div>
                 <strong>“Add mobile application”</strong>
-                <p>This requirement was not included in the approved brief. In full scope-tracking mode, you can quote a change order or decline out-of-scope requests.</p>
+                <p>This item was not part of the approved Website Redesign brief. Flag it for client clarification or add it as a separate phase.</p>
               </div>
-            </div>
-            <div className="settings-note">
-              <Icon name="help" size={16} />
-              <span>UI preview only — no backend scope-change workflow is triggered here.</span>
             </div>
             <div className="modal-actions">
               <button type="button" className="btn btn-quiet" onClick={() => setScopeModalOpen(false)}>
@@ -1040,7 +1424,8 @@ function AppRoutes() {
                 className="btn btn-primary"
                 onClick={() => {
                   setScopeModalOpen(false)
-                  setToast('Scope change flagged for client follow-up (UI preview).')
+                  recordActivity('clarification', 'Client clarification requested', 'Out-of-scope mobile app request flagged')
+                  setToast('Scope change flagged for client review.')
                 }}
               >
                 Flag for client review
@@ -1049,6 +1434,7 @@ function AppRoutes() {
           </section>
         </div>
       )}
+
       {logoutDialog && (
         <div
           className="modal-backdrop"
@@ -1059,23 +1445,29 @@ function AppRoutes() {
           <section className="modal-card logout-dialog" role="dialog" aria-modal="true" aria-labelledby="logout-title">
             <div className="modal-head">
               <div>
-                <span className="eyebrow">AUTHENTICATION</span>
-                <h2 id="logout-title">Logout unavailable</h2>
+                <span className="eyebrow">DEMO WORKSPACE</span>
+                <h2 id="logout-title">Exit Demo Workspace?</h2>
               </div>
               <button type="button" className="icon-btn" aria-label="Close dialog" onClick={() => setLogoutDialog(false)}>
                 <Icon name="close" />
               </button>
             </div>
             <p>
-              This frontend has no connected authentication session or logout function. Nothing has been signed out, and your local demo data is unchanged.
+              You are signed in to <strong>{DEMO_ACCOUNT.workspace}</strong> as <strong>{DEMO_ACCOUNT.name}</strong> ({DEMO_ACCOUNT.email}). Your workspace data stays saved in this browser.
             </p>
-            <div className="settings-note">
-              <Icon name="help" size={16} />
-              <span>Connect the project’s existing authentication provider to enable secure sign-out.</span>
-            </div>
             <div className="modal-actions">
-              <button type="button" className="btn btn-primary" onClick={() => setLogoutDialog(false)}>
-                Got it
+              <button type="button" className="btn btn-quiet" onClick={() => setLogoutDialog(false)}>
+                Stay in workspace
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  setLogoutDialog(false)
+                  navigateTo('/auth?mode=login')
+                }}
+              >
+                Return to Sign In
               </button>
             </div>
           </section>
@@ -1124,8 +1516,8 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
               <Icon name="spark" size={20} />
             </span>
             <span>
-              brief<span className="brand-strong">ready</span>
-              <small>by FreelanceFlow</small>
+              Brief<span className="brand-strong">Flow</span>
+              <small>AI Requirement Intelligence</small>
             </span>
           </Link>
           <nav aria-label="Landing navigation">
@@ -1133,16 +1525,13 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
               Home
             </a>
             <a href="#how-it-works" className={activeNav === 'how' ? 'is-active' : ''} onClick={() => setActiveNav('how')}>
-              How it works
+              Workflow
             </a>
             <a href="#features" className={activeNav === 'features' ? 'is-active' : ''} onClick={() => setActiveNav('features')}>
-              Features
+              BriefReady AI
             </a>
             <a href="#about" className={activeNav === 'about' ? 'is-active' : ''} onClick={() => setActiveNav('about')}>
-              About
-            </a>
-            <a href="#contact" className={activeNav === 'contact' ? 'is-active' : ''} onClick={() => setActiveNav('contact')}>
-              Contact
+              FreelanceFlow
             </a>
           </nav>
           <div className="landing-actions">
@@ -1150,8 +1539,8 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
             <button className="btn btn-quiet landing-login" onClick={() => navigateTo('/auth?mode=login')}>
               Log in
             </button>
-            <button className="btn btn-primary" onClick={() => navigateTo('/auth?mode=signup')}>
-              Get started <Icon name="arrow" size={15} />
+            <button className="btn btn-primary" onClick={() => navigateTo('/dashboard')}>
+              Open Demo Workspace <Icon name="arrow" size={15} />
             </button>
           </div>
         </header>
@@ -1165,29 +1554,29 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
             <span className="eyebrow-spark">
               <Icon name="spark" size={14} />
             </span>
-            AI REQUIREMENT INTELLIGENCE
+            BRIEFFLOW · AI-POWERED REQUIREMENT INTELLIGENCE
           </span>
           <h1>
-            Turn Ideas Into <span>Powerful Project Briefs.</span>
+            From Client Request to <span>Project Execution.</span>
           </h1>
           <p>
-            BriefReady turns messy client messages into structured, actionable project briefs — then launches directly into FreelanceFlow with tasks, timeline, and billing ready.
+            <strong>BriefReady</strong> turns unclear client messages into structured, approved briefs — then <strong>FreelanceFlow</strong> launches your project with tasks, timeline, clients, time tracking, and invoices in one unified workspace.
           </p>
           <div className="hero-buttons">
-            <button className="btn btn-primary btn-large" onClick={() => navigateTo('/auth?mode=signup')}>
-              Create your brief <Icon name="arrow" size={17} />
+            <button className="btn btn-primary btn-large" onClick={() => navigateTo('/dashboard')}>
+              Continue with Demo Account <Icon name="arrow" size={17} />
             </button>
             <a className="btn btn-white btn-large" href="#how-it-works">
-              <Icon name="play" size={14} /> See how it works
+              <Icon name="play" size={14} /> See full workflow
             </a>
           </div>
           <div className="hero-proof">
             <span className="proof-avatars">
-              <i>J</i>
-              <i>A</i>
-              <i>M</i>
+              <i>BR</i>
+              <i>FF</i>
+              <i>BF</i>
             </span>
-            <span>Built for freelancers, studios, and product builders.</span>
+            <span>BriefReady (AI requirement intelligence) + FreelanceFlow (project execution).</span>
           </div>
         </div>
 
@@ -1199,9 +1588,9 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
                 <span className="preview-ai-badge">
                   <Icon name="spark" size={13} />
                 </span>
-                AI Brief Analysis
+                BriefReady AI → FreelanceFlow
               </span>
-              <span className="preview-live">Ready for review</span>
+              <span className="preview-live">Approved Brief</span>
             </div>
             <div className="preview-body">
               <div className="preview-project">
@@ -1209,44 +1598,44 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
                   <Icon name="folder" size={18} />
                 </span>
                 <div>
-                  <small className="preview-kicker">PROJECT</small>
-                  <strong>Willow &amp; Crumb</strong>
+                  <small className="preview-kicker">PROJECT WORKSPACE</small>
+                  <strong>Website Redesign · Demo Client</strong>
                 </div>
-                <span className="status-pill status-confirmed">92% Complete</span>
+                <span className="status-pill status-confirmed">On Track</span>
               </div>
               <div className="preview-divider" />
-              <span className="preview-label">REQUIREMENTS</span>
+              <span className="preview-label">STRUCTURED BRIEF TO PROJECT</span>
               <div className="preview-requirement">
                 <span className="mini-check">
                   <Icon name="check" size={12} />
                 </span>
-                <span>Online ordering experience</span>
+                <span>8 / 10 project tasks completed</span>
               </div>
               <div className="preview-requirement">
                 <span className="mini-check">
                   <Icon name="check" size={12} />
                 </span>
-                <span>Product showcase &amp; menu</span>
+                <span>18h tracked · Budget ₹32k / ₹45k</span>
               </div>
               <div className="preview-requirement preview-question">
                 <span className="mini-warning">
                   <Icon name="alert" size={12} />
                 </span>
-                <span>Payment provider unclear</span>
+                <span>2 unclear requirements flagged pre-kickoff</span>
               </div>
               <div className="preview-completeness">
                 <div className="preview-footer">
-                  <span>Completeness</span>
-                  <strong>92%</strong>
+                  <span>Project Progress</span>
+                  <strong>80%</strong>
                 </div>
                 <div className="preview-progress">
-                  <i style={{ width: '92%' }} />
+                  <i style={{ width: '80%' }} />
                 </div>
               </div>
               <div className="preview-questions-pill">
-                <Icon name="message" size={13} />
-                <span>AI Questions:</span>
-                <strong>2 questions remaining</strong>
+                <Icon name="invoice" size={13} />
+                <span>Invoice #INV-001</span>
+                <strong>₹45,000 · Sent</strong>
               </div>
             </div>
           </div>
@@ -1255,47 +1644,51 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
               <Icon name="check" size={16} />
             </span>
             <span>
-              <strong>FreelanceFlow ready</strong>
-              <small>Brief → Tasks, Timeline &amp; Invoices</small>
+              <strong>FreelanceFlow Active</strong>
+              <small>Tasks · Timeline · Time · Invoices</small>
             </span>
           </div>
         </div>
       </section>
 
       <section className="landing-trust reveal-on-scroll">
-        <span>FROM FIRST MESSAGE TO FINAL INVOICE</span>
+        <span>ONE CONNECTED SYSTEM: BRIEFREADY + FREELANCEFLOW</span>
         <div>
           <span>
-            <Icon name="spark" size={16} /> Structured AI briefs
+            <Icon name="spark" size={16} /> BriefReady AI requirement analysis
           </span>
           <span>
-            <Icon name="alert" size={16} /> Spots unclear &amp; missing scope
+            <Icon name="alert" size={16} /> Unclear scope &amp; missing decisions flagged
           </span>
           <span>
-            <Icon name="bolt" size={16} /> One-click FreelanceFlow handoff
+            <Icon name="bolt" size={16} /> FreelanceFlow tasks, time &amp; invoicing
           </span>
         </div>
       </section>
 
       <section className="landing-how reveal-on-scroll" id="how-it-works">
         <div className="section-heading">
-          <span className="eyebrow">HOW IT WORKS</span>
-          <h2>Clarity comes standard.</h2>
-          <p>Go from a vague client message to a structured FreelanceFlow workspace in three connected steps.</p>
-          <div className="workflow-chain" aria-label="BriefReady to FreelanceFlow workflow">
-            <span className="workflow-chip">Request</span>
+          <span className="eyebrow">THE COMPLETE BRIEFFLOW WORKFLOW</span>
+          <h2>Brief clarity meets project execution.</h2>
+          <p>Start with an unstructured client message in BriefReady and carry every approved deliverable straight into FreelanceFlow.</p>
+          <div className="workflow-chain" aria-label="BriefFlow workflow">
+            <span className="workflow-chip">Client Request</span>
             <Icon name="arrow" size={14} />
-            <span className="workflow-chip workflow-chip-ai">AI Analysis</span>
+            <span className="workflow-chip workflow-chip-ai">BriefReady AI</span>
             <Icon name="arrow" size={14} />
-            <span className="workflow-chip">Project</span>
+            <span className="workflow-chip">Approve Brief</span>
+            <Icon name="arrow" size={14} />
+            <span className="workflow-chip">FreelanceFlow</span>
+            <Icon name="arrow" size={14} />
+            <span className="workflow-chip">Tasks · Time · Invoices</span>
           </div>
         </div>
         <div className="steps-grid">
           <div className="steps-connector" aria-hidden="true" />
           {[
-            ['01', 'Drop in the request', 'Paste your client’s notes, email or voice transcript. No formatting required.', 'file'],
-            ['02', 'Let AI do the work', 'BriefReady extracts confirmed specs, flags unclear wording, and surfaces missing decisions.', 'spark'],
-            ['03', 'Start with confidence', 'Approve the brief and automatically generate your project, tasks, and timeline.', 'check'],
+            ['01', 'BriefReady AI Analysis', 'Paste any client request. BriefReady separates confirmed facts, unclear wording, missing decisions, and client questions.', 'spark'],
+            ['02', 'Review & Approve Brief', 'Refine deliverables with your client, resolve ambiguities before kickoff, and approve the final scope.', 'check'],
+            ['03', 'Execute in FreelanceFlow', 'Launch a full project workspace automatically populated with tasks, timeline milestones, client info, time tracking, and invoices.', 'folder'],
           ].map(([number, heading, body, icon], index) => (
             <article className={`step-card reveal-on-scroll stagger-${index + 1}`} key={number}>
               <div className="step-card-top">
@@ -1313,11 +1706,11 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
 
       <section className="landing-ai-showcase reveal-on-scroll" id="features">
         <div className="section-heading">
-          <span className="eyebrow">BRIEFREADY AI INTELLIGENCE</span>
+          <span className="eyebrow">BRIEFREADY REQUIREMENT INTELLIGENCE</span>
           <h2>
-            Smarter Briefs. <span>Greater Clarity.</span>
+            No Assumptions. <span>Complete Clarity.</span>
           </h2>
-          <p>Every vague request is broken down into clear requirements, risks, deliverables, and smart client questions.</p>
+          <p>BriefReady distinguishes confirmed client facts from ambiguous items and missing decisions before work begins.</p>
         </div>
 
         <div className="ai-showcase-card">
@@ -1327,15 +1720,15 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
                 <Icon name="spark" size={18} />
               </span>
               <div>
-                <h3>AI Brief Analysis</h3>
-                <p>Coffee Shop Website · Willow &amp; Crumb</p>
+                <h3>BriefReady AI Analysis</h3>
+                <p>Website Redesign · Demo Client</p>
               </div>
             </div>
             <div className="ai-showcase-score-box">
-              <CircularScore score={82} size={68} stroke={6} />
+              <CircularScore score={92} size={68} stroke={6} />
               <div>
-                <strong>82% Complete</strong>
-                <small>Completeness Score</small>
+                <strong>92% Complete</strong>
+                <small>Ready for Project</small>
               </div>
             </div>
           </div>
@@ -1350,9 +1743,9 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
                 <span className="ai-count-pill">✓ 5 items</span>
               </div>
               <ul>
-                <li>Homepage &amp; brand introduction</li>
-                <li>Interactive product &amp; menu showcase</li>
-                <li>Online ordering &amp; contact page</li>
+                <li>Responsive homepage, catalog &amp; services pages</li>
+                <li>Mobile-first contact inquiry flow</li>
+                <li>Target delivery milestone on Jan 15</li>
               </ul>
             </div>
 
@@ -1365,8 +1758,8 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
                 <span className="ai-count-pill">⚠ 2 items</span>
               </div>
               <ul>
-                <li>Exact delivery vs. pickup workflow</li>
-                <li>Preferred visual style &amp; tone</li>
+                <li>Preferred visual direction &amp; reference examples</li>
+                <li>Online checkout vs. inquiry-only catalog</li>
               </ul>
             </div>
 
@@ -1376,11 +1769,10 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
                   <Icon name="close" size={15} />
                 </span>
                 <strong>Missing Decisions</strong>
-                <span className="ai-count-pill">✕ 2 items</span>
+                <span className="ai-count-pill">✕ 1 item</span>
               </div>
               <ul>
-                <li>Payment gateway &amp; tax rules</li>
-                <li>Owner of product photography</li>
+                <li>Final hosting credentials &amp; DNS owner</li>
               </ul>
             </div>
 
@@ -1389,15 +1781,15 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
                 <span className="ai-mini-icon">
                   <Icon name="box" size={15} />
                 </span>
-                <strong>Deliverables</strong>
-                <span className="ai-count-pill">5 deliverables</span>
+                <strong>Deliverables → Tasks</strong>
+                <span className="ai-count-pill">8 deliverables</span>
               </div>
               <div className="deliverable-chips">
-                <span>• Homepage</span>
-                <span>• Menu</span>
-                <span>• Contact</span>
-                <span>• About</span>
-                <span>• Ordering</span>
+                <span>• Homepage Design</span>
+                <span>• Product Catalog</span>
+                <span>• Services Page</span>
+                <span>• Contact Form</span>
+                <span>• Mobile QA</span>
               </div>
             </div>
           </div>
@@ -1407,11 +1799,11 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
               <Icon name="message" size={16} />
             </span>
             <div>
-              <small>AI QUESTIONS</small>
-              <strong>“Which payment provider should be used?”</strong>
+              <small>NEXT STEP IN BRIEFFLOW</small>
+              <strong>“Approve brief to generate your FreelanceFlow project, tasks, and timeline.”</strong>
             </div>
-            <button className="btn btn-primary" onClick={() => navigateTo('/create')}>
-              Try it yourself <Icon name="arrow" size={15} />
+            <button className="btn btn-primary" onClick={() => navigateTo('/dashboard')}>
+              Open Demo Workspace <Icon name="arrow" size={15} />
             </button>
           </div>
         </div>
@@ -1423,10 +1815,10 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
         <div className="cta-spark">
           <Icon name="spark" size={20} />
         </div>
-        <h2>Ready to transform your workflow?</h2>
-        <p>Start with a client request. Leave with an approved brief and a live FreelanceFlow project.</p>
-        <button className="btn btn-white btn-large" onClick={() => navigateTo('/auth?mode=signup')}>
-          Create your first brief <Icon name="arrow" size={17} />
+        <h2>BriefReady + FreelanceFlow in one workspace.</h2>
+        <p>Explore the full end-to-end flow with Demo Workspace — from client request to tracked hours and invoices.</p>
+        <button className="btn btn-white btn-large" onClick={() => navigateTo('/dashboard')}>
+          Continue with Demo Account <Icon name="arrow" size={17} />
         </button>
       </section>
 
@@ -1438,53 +1830,26 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
                 <Icon name="spark" size={19} />
               </span>
               <span>
-                brief<span className="brand-strong">ready</span>
-                <small>by FreelanceFlow</small>
+                Brief<span className="brand-strong">Flow</span>
+                <small>AI Requirement Intelligence</small>
               </span>
             </Link>
-            <p>Clear starts. Better projects.</p>
+            <p>BriefReady AI requirement intelligence + FreelanceFlow project execution.</p>
           </div>
           <nav aria-label="Footer navigation">
             <a href="#top">Home</a>
-            <a href="#how-it-works">How it works</a>
-            <a href="#features">Features</a>
-            <a href="#about">About</a>
-            <a
-              href="#contact"
-              onClick={(event) => {
-                event.preventDefault()
-                document.getElementById('contact-notice')?.scrollIntoView({ block: 'center' })
-              }}
-            >
-              Contact
-            </a>
+            <a href="#how-it-works">Workflow</a>
+            <a href="#features">BriefReady</a>
+            <a href="#about">FreelanceFlow</a>
           </nav>
-          <div className="footer-socials" aria-label="Social links">
-            <a href="#contact" aria-label="X / Twitter" onClick={(e) => e.preventDefault()}>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-                <path d="M4 4l11.7 16h4.3L8.3 4H4z" />
-                <path d="M4 20l6.8-6.8M20 4l-6.8 6.8" />
-              </svg>
-            </a>
-            <a href="#contact" aria-label="GitHub" onClick={(e) => e.preventDefault()}>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-                <path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.4 5.4 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65S8.93 17.38 9 18v4" />
-                <path d="M9 18c-4.51 2-5-2-7-2" />
-              </svg>
-            </a>
-            <a href="#contact" aria-label="LinkedIn" onClick={(e) => e.preventDefault()}>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-                <rect width="4" height="12" x="2" y="9" />
-                <circle cx="4" cy="4" r="2" />
-                <path d="M16 8a6 6 0 0 1 6 6v7h-4v-7a2 2 0 0 0-4 0v7h-4v-7a6 6 0 0 1 6-6z" />
-              </svg>
-            </a>
-          </div>
+          <button className="btn btn-primary" onClick={() => navigateTo('/dashboard')}>
+            Open Demo Workspace <Icon name="arrow" size={14} />
+          </button>
         </div>
         <div className="footer-bottom">
-          <small id="contact-notice">© 2025 BriefReady · A FreelanceFlow project · Contact support is not configured in this demo.</small>
-          <button className="text-button" onClick={() => navigateTo('/dashboard')}>
-            Open workspace <Icon name="arrow" size={14} />
+          <small>© 2026 BriefFlow · BriefReady + FreelanceFlow</small>
+          <button className="text-button" onClick={() => navigateTo('/auth?mode=login')}>
+            Sign in <Icon name="arrow" size={14} />
           </button>
         </div>
       </footer>
@@ -1510,10 +1875,10 @@ function BriefStepper({ step }: { step: 1 | 2 | 3 | 4 }) {
     { num: '01', label: 'Request' },
     { num: '02', label: 'AI Analysis' },
     { num: '03', label: 'Review' },
-    { num: '04', label: 'Create Project' },
+    { num: '04', label: 'Launch Project' },
   ]
   return (
-    <nav className="brief-stepper" aria-label="Brief creation progress">
+    <nav className="brief-stepper" aria-label="BriefFlow workflow progress">
       {steps.map((item, idx) => {
         const index = idx + 1
         const state = index < step ? 'step-done' : index === step ? 'step-active' : 'step-upcoming'
@@ -1549,12 +1914,12 @@ function AuthPage({
   const [showPassword, setShowPassword] = useState(false)
   const [rememberMe, setRememberMe] = useState(false)
   const signup = mode === 'signup'
-  const authUnavailable =
-    'Authentication is not connected. Your credentials were not sent or stored. Connect the existing auth provider to enable this action.'
+
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    setMessage(authUnavailable)
+    setMessage('Workspace account sign-in requires a connected workspace session. Use Continue with Demo Account below to explore BriefFlow immediately.')
   }
+
   return (
     <main className="auth-page">
       <header className="auth-nav">
@@ -1563,8 +1928,8 @@ function AuthPage({
             <Icon name="spark" size={20} />
           </span>
           <span>
-            brief<span className="brand-strong">ready</span>
-            <small>by FreelanceFlow</small>
+            Brief<span className="brand-strong">Flow</span>
+            <small>AI Requirement Intelligence</small>
           </span>
         </Link>
         <ThemeToggle theme={theme} toggleTheme={toggleTheme} />
@@ -1573,30 +1938,41 @@ function AuthPage({
         <section className="auth-card">
           <div className="auth-card-top">
             <div className="auth-heading">
-              <span className="eyebrow">{signup ? 'YOUR NEXT PROJECT STARTS HERE' : 'WELCOME BACK'}</span>
-              <h1>{signup ? 'Create your account' : 'Sign in to BriefReady'}</h1>
-              <p>{signup ? 'A little more clarity. A lot more confidence.' : 'Pick up where your next great project begins.'}</p>
+              <span className="eyebrow">{signup ? 'START WITH BRIEFFLOW' : 'WELCOME BACK'}</span>
+              <h1>{signup ? 'Create your account' : 'Sign in to BriefFlow'}</h1>
+              <p>{signup ? 'Unite BriefReady AI briefs and FreelanceFlow project execution.' : 'Access your briefs, projects, tasks, and invoices.'}</p>
             </div>
             <button className="auth-mode-link" onClick={() => navigateTo(signup ? '/auth?mode=login' : '/auth?mode=signup')}>
               {signup ? 'Sign in' : 'Create account'} <Icon name="arrow" size={14} />
             </button>
           </div>
-          <div className="auth-provider-note" role="status">
-            <Icon name="help" size={16} />
-            <span>Authentication provider is not configured. Sign-in, account creation and Google OAuth are unavailable.</span>
+
+          <div className="demo-account-box">
+            <div className="demo-account-meta">
+              <span className="avatar">{DEMO_ACCOUNT.initials}</span>
+              <div>
+                <strong>{DEMO_ACCOUNT.name}</strong>
+                <small>
+                  {DEMO_ACCOUNT.workspace} · {DEMO_ACCOUNT.email}
+                </small>
+              </div>
+              <span className="status-pill status-confirmed">Instant access</span>
+            </div>
+            <button type="button" className="btn btn-primary auth-submit" onClick={() => navigateTo('/dashboard')}>
+              Continue with Demo Account <Icon name="arrow" size={16} />
+            </button>
           </div>
-          <button className="google-button" onClick={() => setMessage('Google OAuth is not configured. No sign-in attempt was made.')}>
-            <span className="google-g">G</span> Continue with Google
-          </button>
+
           <div className="auth-divider">
             <span />
-            or continue with email
+            or sign in with workspace account
             <span />
           </div>
+
           <form className="auth-form" onSubmit={submit}>
             {signup && (
               <label className="field-label">
-                Your name
+                Full name
                 <input autoComplete="name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Your name" required />
               </label>
             )}
@@ -1617,7 +1993,7 @@ function AuthPage({
                 {!signup && (
                   <button
                     type="button"
-                    onClick={() => setMessage('Password recovery is unavailable until an authentication provider is connected.')}
+                    onClick={() => setMessage('Use Continue with Demo Account above to explore the full BriefFlow workspace.')}
                   >
                     Forgot password?
                   </button>
@@ -1655,38 +2031,32 @@ function AuthPage({
                 {message}
               </p>
             )}
-            <button type="submit" className="btn btn-primary auth-submit">
+            <button type="submit" className="btn btn-white auth-submit">
               {signup ? 'Create account' : 'Sign in'} <Icon name="arrow" size={16} />
             </button>
           </form>
-          <div className="auth-demo-preview">
-            <span>Want to explore the interface?</span>
-            <button className="text-button" onClick={() => navigateTo('/dashboard')}>
-              Open the demo workspace <Icon name="arrow" size={14} />
-            </button>
-            <small>Preview only — no account or session is created.</small>
-          </div>
         </section>
+
         <aside className="auth-visual">
           <span className="auth-orbit auth-orbit-one" />
           <span className="auth-orbit auth-orbit-two" />
           <div className="auth-visual-mark">
             <Icon name="spark" size={25} />
           </div>
-          <span className="eyebrow">GOOD WORK STARTS WITH CLARITY</span>
+          <span className="eyebrow">BRIEFFLOW WORKSPACE</span>
           <h2>
-            From “what did they mean?” to <span>we’ve got a plan.</span>
+            BriefReady clarity. <span>FreelanceFlow execution.</span>
           </h2>
-          <p>Capture the request. Find what’s missing. Launch your FreelanceFlow project with confidence.</p>
+          <p>Turn raw client messages into structured briefs, approve scope, and deliver projects with tasks, timelines, time tracking, and invoices.</p>
           <div className="auth-preview">
             <span className="auth-preview-check">
               <Icon name="check" size={14} />
             </span>
             <span>
-              <strong>Brief clarity</strong>
-              <small>Requirements, questions, next steps.</small>
+              <strong>Website Redesign</strong>
+              <small>Approved brief → 8/10 tasks · On Track</small>
             </span>
-            <span className="auth-preview-value">92%</span>
+            <span className="auth-preview-value">80%</span>
           </div>
           <div className="auth-preview-line">
             <i />
@@ -1694,7 +2064,7 @@ function AuthPage({
         </aside>
       </div>
       <footer className="auth-footer">
-        <span>© 2025 BriefReady · A FreelanceFlow project</span>
+        <span>© 2026 BriefFlow · AI-Powered Requirement Intelligence</span>
         <button onClick={() => navigateTo('/')}>
           Back to home <Icon name="arrow" size={13} />
         </button>
@@ -1707,6 +2077,8 @@ function DashboardPage({
   kpis,
   briefs,
   projects,
+  activities,
+  currentDate,
   navigateTo,
   openBrief,
   startNewBrief,
@@ -1714,31 +2086,85 @@ function DashboardPage({
   kpis: { label: string; value: string; icon: string; tone: string; foot: string }[]
   briefs: Brief[]
   projects: Project[]
-  navigateTo: (path: string, projectId?: string) => void
+  activities: ActivityItem[]
+  currentDate: Date
+  navigateTo: (path: string, projectId?: string, tab?: string) => void
   openBrief: (id: string) => void
   startNewBrief: () => void
 }) {
   const pendingBrief = briefs.find((b) => b.status === 'Draft')
   const unclearCount = pendingBrief ? pendingBrief.unclear.length + pendingBrief.missing.length : 0
+  const primaryProject = projects[0]
+  const primaryHealth = primaryProject ? getProjectHealth(primaryProject, currentDate) : null
 
-  const upcomingDeadlines = [
-    ...projects
-      .filter((p) => p.deadline)
-      .map((p) => ({ id: p.id, title: p.name, sub: p.client, deadline: p.deadline, kind: 'Project' as const })),
+  const deadlineEntries = [
+    ...projects.flatMap((p) => [
+      ...p.tasks
+        .filter((t) => t.status !== 'Completed' && t.deadline)
+        .map((t) => ({
+          id: `task-${t.id}`,
+          title: t.title,
+          sub: `${p.name} · Task`,
+          deadline: t.deadline!,
+          onClick: () => navigateTo('/projects/workspace', p.id, 'Tasks'),
+        })),
+      ...(p.deadline
+        ? [
+            {
+              id: `proj-${p.id}`,
+              title: 'Final Delivery',
+              sub: `${p.name} · ${p.client}`,
+              deadline: p.deadline,
+              onClick: () => navigateTo('/projects/workspace', p.id, 'Timeline'),
+            },
+          ]
+        : []),
+      ...p.invoices
+        .filter((inv) => inv.due && inv.status !== 'Paid')
+        .map((inv, idx) => ({
+          id: `inv-${p.id}-${idx}`,
+          title: 'Invoice Due',
+          sub: `${inv.number || inv.name} · ${formatCurrency(inv.amount)}`,
+          deadline: inv.due,
+          onClick: () => navigateTo('/projects/workspace', p.id, 'Invoices'),
+        })),
+    ]),
     ...briefs
-      .filter((b) => b.deadline)
-      .map((b) => ({ id: b.id, title: b.title, sub: b.category, deadline: b.deadline, kind: 'Brief' as const })),
+      .filter((b) => b.status === 'Draft' && b.deadline)
+      .map((b) => ({
+        id: `brief-${b.id}`,
+        title: `${b.title} Brief`,
+        sub: `BriefReady · ${b.category}`,
+        deadline: b.deadline,
+        onClick: () => openBrief(b.id),
+      })),
   ].sort((a, b) => a.deadline.localeCompare(b.deadline))
+
+  const activityMeta = (kind: ActivityKind) => {
+    switch (kind) {
+      case 'approved':
+      case 'task':
+        return { icon: 'check', tone: 'activity-green' }
+      case 'clarification':
+        return { icon: 'alert', tone: 'activity-amber' }
+      case 'invoice':
+        return { icon: 'currency', tone: 'activity-lavender' }
+      case 'time':
+        return { icon: 'clock', tone: 'activity-lavender' }
+      default:
+        return { icon: 'arrow', tone: 'activity-lavender' }
+    }
+  }
 
   return (
     <>
       <div className="page-heading heading-row">
         <div>
-          <span className="eyebrow">WELCOME BACK</span>
+          <span className="eyebrow">BRIEFFLOW · {DEMO_ACCOUNT.workspace.toUpperCase()}</span>
           <h1>
             Good morning, creator <span className="wave">✦</span>
           </h1>
-          <p>Turn client requests into approved briefs and track every FreelanceFlow project in one place.</p>
+          <p>Turn client requests into approved briefs and manage every project in one workspace.</p>
         </div>
         <button className="btn btn-primary btn-large" onClick={startNewBrief}>
           Create New Brief <Icon name="arrow" size={16} />
@@ -1769,7 +2195,7 @@ function DashboardPage({
             <span className="ai-insight-tag">✨ AI Insight</span>
             <strong>
               {pendingBrief
-                ? `${unclearCount || 3} requirements are still unclear before "${pendingBrief.title}" can be approved.`
+                ? `${unclearCount} unclear or missing items flagged in “${pendingBrief.title}” before kickoff.`
                 : 'Ready to analyze your next client request and flag unclear scope before kickoff.'}
             </strong>
           </div>
@@ -1778,7 +2204,7 @@ function DashboardPage({
           className="btn btn-primary"
           onClick={() => (pendingBrief ? openBrief(pendingBrief.id) : startNewBrief())}
         >
-          {pendingBrief ? 'Review brief' : 'Analyze request'} <Icon name="arrow" size={15} />
+          {pendingBrief ? 'Review Request' : 'Analyze Request'} <Icon name="arrow" size={15} />
         </button>
       </section>
 
@@ -1787,39 +2213,64 @@ function DashboardPage({
           <div className="panel-heading">
             <div>
               <h2>Recent Projects</h2>
-              <p>Active FreelanceFlow workspaces.</p>
+              <p>FreelanceFlow execution workspaces from approved briefs.</p>
             </div>
             <button className="text-button" onClick={() => navigateTo('/projects')}>
               All projects <Icon name="arrow" size={15} />
             </button>
           </div>
           {projects.length ? (
-            projects.slice(0, 4).map((project) => {
-              const done = project.tasks.filter((t) => t.status === 'Completed').length
-              const pct = project.tasks.length ? Math.round((done / project.tasks.length) * 100) : 0
-              return (
-                <button className="project-row" key={project.id} onClick={() => navigateTo('/projects/workspace', project.id)}>
-                  <span className="project-monogram">{project.name.slice(0, 1).toUpperCase()}</span>
-                  <span className="project-row-copy">
-                    <strong>{project.name}</strong>
-                    <small>
-                      {project.client} · {done}/{project.tasks.length} tasks ({pct}%)
-                    </small>
-                  </span>
-                  <span className="status-pill status-confirmed">Active</span>
-                  <Icon name="chevron" size={17} />
-                </button>
-              )
-            })
+            <div className="dashboard-projects-list">
+              {projects.slice(0, 3).map((project) => {
+                const done = project.tasks.filter((t) => t.status === 'Completed').length
+                const pct = project.tasks.length ? Math.round((done / project.tasks.length) * 100) : 0
+                const health = getProjectHealth(project, currentDate)
+                const statusPillClass =
+                  health.tone === 'red' ? 'status-overdue' : health.tone === 'amber' ? 'status-draft' : 'status-confirmed'
+                return (
+                  <button
+                    className="dash-project-card"
+                    key={project.id}
+                    onClick={() => navigateTo('/projects/workspace', project.id, 'Overview')}
+                  >
+                    <div className="dash-project-top">
+                      <div>
+                        <strong>{project.name}</strong>
+                        <small>{project.client}</small>
+                      </div>
+                      <span className={`status-pill ${statusPillClass}`}>
+                        <span />
+                        {health.status}
+                      </span>
+                    </div>
+                    <div className="dash-project-progress-row">
+                      <div className="progress-track">
+                        <i style={{ width: `${pct}%` }} />
+                      </div>
+                      <strong>{pct}%</strong>
+                    </div>
+                    <div className="dash-project-meta">
+                      <span>
+                        {done} / {project.tasks.length} tasks completed
+                      </span>
+                      <span>
+                        {project.deadline ? `Due ${formatShortDate(project.deadline)}` : 'Flexible deadline'}
+                        {project.budgetTotal ? ` · ${formatCompactCurrency(project.budgetSpent ?? 0)} / ${formatCompactCurrency(project.budgetTotal)}` : ''}
+                      </span>
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
           ) : (
             <div className="empty-inline">
               <span className="empty-icon">
                 <Icon name="folder" size={21} />
               </span>
-              <strong>No active projects yet</strong>
-              <p>Approve a brief to generate your first FreelanceFlow workspace.</p>
+              <strong>No projects yet</strong>
+              <p>Approve a brief to launch your first FreelanceFlow workspace.</p>
               <button className="text-button" onClick={startNewBrief}>
-                Create your first brief <Icon name="arrow" size={15} />
+                Create Brief <Icon name="arrow" size={15} />
               </button>
             </div>
           )}
@@ -1828,29 +2279,78 @@ function DashboardPage({
         <section className="panel recent-panel reveal-on-scroll">
           <div className="panel-heading">
             <div>
+              <span className="eyebrow">PROJECT HEALTH</span>
+              <h2>{primaryProject ? primaryProject.name : 'Health overview'}</h2>
+            </div>
+            {primaryHealth && (
+              <span className={`status-pill ${primaryHealth.tone === 'red' ? 'status-overdue' : primaryHealth.tone === 'amber' ? 'status-draft' : 'status-confirmed'}`}>
+                <span />
+                {primaryHealth.status}
+              </span>
+            )}
+          </div>
+          {primaryProject ? (
+            <div className="dash-health-rows">
+              <div>
+                <span>Status</span>
+                <strong className={primaryHealth?.tone === 'green' ? 'text-green' : primaryHealth?.tone === 'red' ? 'text-red' : 'text-amber'}>
+                  {primaryHealth?.status}
+                </strong>
+              </div>
+              <div>
+                <span>Tasks</span>
+                <strong>
+                  {primaryProject.tasks.filter((t) => t.status === 'Completed').length} / {primaryProject.tasks.length}
+                </strong>
+              </div>
+              <div>
+                <span>Time</span>
+                <strong>{formatHoursCompact(primaryProject.seconds)}</strong>
+              </div>
+              <div>
+                <span>Deadline</span>
+                <strong>{formatShortDate(primaryProject.deadline)}</strong>
+              </div>
+              <div>
+                <span>Budget</span>
+                <strong>
+                  {primaryProject.budgetTotal
+                    ? `${formatCompactCurrency(primaryProject.budgetSpent ?? 0)} / ${formatCompactCurrency(primaryProject.budgetTotal)}`
+                    : 'Not set'}
+                </strong>
+              </div>
+            </div>
+          ) : (
+            <div className="empty-inline">
+              <span className="empty-icon">
+                <Icon name="shield" size={20} />
+              </span>
+              <strong>No active project health</strong>
+              <p>Health metrics appear automatically once a brief becomes a project.</p>
+            </div>
+          )}
+        </section>
+      </div>
+
+      <div className="dashboard-grid dashboard-lower-grid">
+        <section className="panel recent-panel reveal-on-scroll">
+          <div className="panel-heading">
+            <div>
               <h2>Upcoming Deadlines</h2>
-              <p>Target dates across briefs and projects.</p>
+              <p>Briefs, deliverables, milestones, and invoices.</p>
             </div>
             <span className="insight-icon">
               <Icon name="calendar" size={17} />
             </span>
           </div>
-          {upcomingDeadlines.length ? (
+          {deadlineEntries.length ? (
             <div className="deadline-list">
-              {upcomingDeadlines.slice(0, 4).map((item) => (
-                <button
-                  className="project-row"
-                  key={`${item.kind}-${item.id}`}
-                  onClick={() => (item.kind === 'Project' ? navigateTo('/projects/workspace', item.id) : openBrief(item.id))}
-                >
-                  <span className="deadline-date-badge">
-                    {new Date(`${item.deadline}T00:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
-                  </span>
+              {deadlineEntries.slice(0, 4).map((item) => (
+                <button className="project-row" key={item.id} onClick={item.onClick}>
+                  <span className="deadline-date-badge">{formatShortDate(item.deadline)}</span>
                   <span className="project-row-copy">
                     <strong>{item.title}</strong>
-                    <small>
-                      {item.kind} · {item.sub}
-                    </small>
+                    <small>{item.sub}</small>
                   </span>
                   <Icon name="chevron" size={16} />
                 </button>
@@ -1862,47 +2362,7 @@ function DashboardPage({
                 <Icon name="calendar" size={20} />
               </span>
               <strong>No deadlines scheduled</strong>
-              <p>Add a target deadline when creating a brief to track milestones here.</p>
-            </div>
-          )}
-        </section>
-      </div>
-
-      <div className="dashboard-grid dashboard-lower-grid">
-        <section className="panel recent-panel reveal-on-scroll">
-          <div className="panel-heading">
-            <div>
-              <h2>Recent Briefs</h2>
-              <p>Structured client requests ready for review.</p>
-            </div>
-            <button className="text-button" onClick={() => navigateTo('/briefs')}>
-              All briefs <Icon name="arrow" size={15} />
-            </button>
-          </div>
-          {briefs.length ? (
-            briefs.slice(0, 4).map((brief) => (
-              <button className="project-row" key={brief.id} onClick={() => openBrief(brief.id)}>
-                <span className="project-monogram">{brief.title.slice(0, 1).toUpperCase()}</span>
-                <span className="project-row-copy">
-                  <strong>{brief.title}</strong>
-                  <small>
-                    {brief.category} · {computeCompleteness(brief)}% complete
-                  </small>
-                </span>
-                <span className={`status-pill ${brief.status === 'Confirmed' ? 'status-confirmed' : 'status-draft'}`}>
-                  <span />
-                  {brief.status}
-                </span>
-                <Icon name="chevron" size={16} />
-              </button>
-            ))
-          ) : (
-            <div className="empty-inline">
-              <span className="empty-icon">
-                <Icon name="file" size={20} />
-              </span>
-              <strong>No briefs created yet</strong>
-              <p>Paste a client request to generate your first AI brief.</p>
+              <p>Add a target date to your brief or tasks to track upcoming milestones.</p>
             </div>
           )}
         </section>
@@ -1911,43 +2371,36 @@ function DashboardPage({
           <div className="panel-heading">
             <div>
               <h2>Recent Activity</h2>
-              <p>Latest updates in your workspace.</p>
+              <p>End-to-end updates across BriefReady and FreelanceFlow.</p>
             </div>
           </div>
-          {briefs.length || projects.length ? (
+          {activities.length ? (
             <div className="activity-list">
-              {briefs.slice(0, 3).map((brief) => (
-                <div className="activity-item" key={brief.id}>
-                  <span className="activity-dot activity-lavender">
-                    <Icon name={brief.status === 'Confirmed' ? 'check' : 'file'} size={14} />
-                  </span>
-                  <div>
-                    <strong>{brief.status === 'Confirmed' ? 'Brief approved' : 'Brief drafted'}</strong>
-                    <p>{brief.title}</p>
-                    <small>{new Date(brief.createdAt).toLocaleDateString()}</small>
+              {activities.slice(0, 6).map((item) => {
+                const meta = activityMeta(item.kind)
+                return (
+                  <div className="activity-item" key={item.id}>
+                    <span className={`activity-dot ${meta.tone}`}>
+                      <Icon name={meta.icon} size={14} />
+                    </span>
+                    <div className="activity-body">
+                      <div className="activity-title-row">
+                        <strong>{item.title}</strong>
+                        <small>{item.timeLabel}</small>
+                      </div>
+                      <p>{item.detail}</p>
+                    </div>
                   </div>
-                </div>
-              ))}
-              {projects.slice(0, 2).map((project) => (
-                <div className="activity-item" key={project.id}>
-                  <span className="activity-dot activity-green">
-                    <Icon name="folder" size={14} />
-                  </span>
-                  <div>
-                    <strong>FreelanceFlow project created</strong>
-                    <p>{project.name}</p>
-                    <small>{project.tasks.length} tasks generated</small>
-                  </div>
-                </div>
-              ))}
+                )
+              })}
             </div>
           ) : (
             <div className="activity-empty">
               <span className="empty-icon">
                 <Icon name="clock" size={20} />
               </span>
-              <strong>Your story starts here</strong>
-              <p>Create a brief to see your recent activity.</p>
+              <strong>No activity yet</strong>
+              <p>Create a brief to start tracking your BriefFlow workflow.</p>
             </div>
           )}
         </section>
@@ -1971,18 +2424,18 @@ function CreatePage(props: {
   setRequestExample: () => void
 }) {
   const stages = [
-    'Extracting requirements',
-    'Checking ambiguities',
-    'Finding missing information',
-    'Preparing client questions',
+    'Extracting confirmed requirements',
+    'Flagging unclear wording',
+    'Identifying missing decisions',
+    'Generating deliverables & client questions',
   ]
   const activeStage = Math.min(stages.length - 1, Math.floor(props.analysisProgress / 25))
   return (
     <>
       <div className="page-heading">
-        <span className="eyebrow">BRIEFREADY GUIDED WORKFLOW</span>
-        <h1>Let’s get the details down.</h1>
-        <p>Paste what your client sent. BriefReady AI structures the fuzzy bits into an actionable plan.</p>
+        <span className="eyebrow">BRIEFREADY · STEP 1 OF 4</span>
+        <h1>Turn a client request into a structured brief.</h1>
+        <p>Request → AI Analysis → Review &amp; Edit → Approve Brief → Launch FreelanceFlow Project.</p>
       </div>
 
       <BriefStepper step={props.analyzing ? 2 : 1} />
@@ -1992,13 +2445,13 @@ function CreatePage(props: {
           <div className="form-section-head">
             <span className="form-step">01</span>
             <div>
-              <h2>Start with the client request</h2>
-              <p>No need to tidy it up first. Paste an email, chat message, or call notes.</p>
+              <h2>Paste the client’s original request</h2>
+              <p>Drop in an email, chat thread, or call notes. BriefReady AI extracts scope without inventing facts.</p>
             </div>
           </div>
           <label className="field-label">
             Project title <span>OPTIONAL</span>
-            <input value={props.title} onChange={(event) => props.setTitle(event.target.value)} placeholder="e.g. Willow & Crumb website" />
+            <input value={props.title} onChange={(event) => props.setTitle(event.target.value)} placeholder="e.g. Website Redesign" />
           </label>
           <div className="form-fields">
             <label className="field-label">
@@ -2021,37 +2474,37 @@ function CreatePage(props: {
             <textarea
               value={props.request}
               onChange={(event) => props.setRequest(event.target.value)}
-              placeholder="Paste an email, message or those quick notes you took after a call..."
+              placeholder="Paste an email, message, or discovery notes from your client..."
               aria-label="Client's original request"
               required
               minLength={20}
             />
             <div className="request-bottom">
               <span>
-                {props.request.length} characters <span>·</span> Keep the client’s original wording
+                {props.request.length} characters <span>·</span> Original wording stays preserved
               </span>
               <button type="button" className="text-button" onClick={props.setRequestExample}>
-                <Icon name="spark" size={15} /> Try a sample request
+                <Icon name="spark" size={15} /> Load sample request
               </button>
             </div>
           </div>
           <div className="privacy-note">
             <span>
-              <Icon name="help" size={16} />
+              <Icon name="spark" size={16} />
             </span>
             <p>
-              <strong>Local demo mode</strong> This frontend organizes your request in your browser without modifying backend services.
+              <strong>AI-powered analysis</strong> Your request will be structured into an actionable project brief ready to launch into FreelanceFlow.
             </p>
           </div>
           <button type="submit" disabled={props.analyzing} className="btn btn-primary btn-large analyze-button">
             {props.analyzing ? (
               <>
                 <span className="spinner" />
-                AI is analyzing your request…
+                BriefReady AI is analyzing…
               </>
             ) : (
               <>
-                <Icon name="spark" size={17} /> Analyze brief <Icon name="arrow" size={16} />
+                <Icon name="spark" size={17} /> Analyze Request <Icon name="arrow" size={16} />
               </>
             )}
           </button>
@@ -2063,8 +2516,8 @@ function CreatePage(props: {
                   <Icon name="spark" size={18} />
                 </span>
                 <div>
-                  <strong>AI is analyzing your request...</strong>
-                  <small>Structuring scope, risks, and client follow-up questions</small>
+                  <strong>BriefReady AI is analyzing your request...</strong>
+                  <small>Separating confirmed facts from unclear items and missing decisions</small>
                 </div>
                 <span className="analysis-pct">{props.analysisProgress}%</span>
               </div>
@@ -2091,12 +2544,12 @@ function CreatePage(props: {
             <span className="aside-tip-icon">
               <Icon name="spark" size={19} />
             </span>
-            <span className="eyebrow">A GOOD PLACE TO START</span>
-            <h3>A little context goes a long way.</h3>
-            <p>Include what you know, even if it feels unfinished. Deadlines, ideas, features and “I’m not sure yet” all help.</p>
+            <span className="eyebrow">HOW BRIEFFLOW CONNECTS</span>
+            <h3>An approved brief becomes your project workspace.</h3>
+            <p>BriefReady highlights gaps first so you never kick off with hidden assumptions—then FreelanceFlow converts deliverables into tasks.</p>
             <div className="aside-example">
               <span className="example-quote">“</span>
-              <span>Everything your client said — even the parts you’re still figuring out.</span>
+              <span>Request → AI Brief → Approve → FreelanceFlow Project</span>
             </div>
           </div>
           <div className="aside-step">
@@ -2104,8 +2557,8 @@ function CreatePage(props: {
               <Icon name="check" size={17} />
             </span>
             <span>
-              <strong>Keep what matters</strong>
-              <small>Your client’s original words stay attached to the brief.</small>
+              <strong>Confirmed vs. Unclear</strong>
+              <small>Assumptions are never presented as confirmed scope.</small>
             </span>
           </div>
           <div className="aside-step">
@@ -2113,8 +2566,8 @@ function CreatePage(props: {
               <Icon name="alert" size={17} />
             </span>
             <span>
-              <strong>Spot what’s missing</strong>
-              <small>Find unanswered scope questions before kickoff.</small>
+              <strong>Ready for execution</strong>
+              <small>Deliverables automatically seed your FreelanceFlow task list.</small>
             </span>
           </div>
         </aside>
@@ -2125,6 +2578,7 @@ function CreatePage(props: {
 
 function BriefPage(props: {
   brief: Brief
+  projects: Project[]
   editing: boolean
   setEditing: (value: boolean) => void
   updateBrief: (id: string, changes: Partial<Brief>) => void
@@ -2142,14 +2596,16 @@ function BriefPage(props: {
   toast: (message: string) => void
   goToBriefs: () => void
 }) {
-  const { brief, approvalStage } = props
+  const { brief, projects, approvalStage } = props
   const completeness = computeCompleteness(brief)
+  const lifecycle = getBriefLifecycle(brief, projects)
+  const hasProject = lifecycle === 'Project Created'
 
   const transitionSteps = [
     { label: 'Brief Approved', icon: 'check' },
-    { label: 'Preparing Project', icon: 'spark' },
-    { label: 'Project Created', icon: 'check' },
-    { label: 'Tasks Generated', icon: 'check' },
+    { label: 'Creating Project', icon: 'spark' },
+    { label: 'Tasks Generated', icon: 'tasks' },
+    { label: 'Workspace Ready', icon: 'folder' },
   ]
 
   return (
@@ -2157,21 +2613,21 @@ function BriefPage(props: {
       <div className="page-heading heading-row brief-heading">
         <div>
           <button className="back-link" onClick={props.goToBriefs}>
-            MY BRIEFS <Icon name="chevron" size={12} /> {brief.status === 'Confirmed' ? 'BRIEF READY' : 'BRIEF REVIEW'}
+            MY BRIEFS <Icon name="chevron" size={12} /> {lifecycle.toUpperCase()}
           </button>
           <h1>{brief.title}</h1>
           <p>
-            {brief.category} brief <span>·</span> Created {new Date(brief.createdAt).toLocaleDateString()}{' '}
+            {brief.clientName || props.clientName} <span>·</span> {brief.category} <span>·</span> Created {new Date(brief.createdAt).toLocaleDateString()}
             {brief.deadline && (
               <>
-                <span>·</span> Due {new Date(`${brief.deadline}T00:00:00`).toLocaleDateString()}
+                <span>·</span> Due {formatShortDate(brief.deadline)}
               </>
             )}
           </p>
         </div>
         <span className={`status-pill ${brief.status === 'Confirmed' ? 'status-confirmed' : 'status-draft'}`}>
           <span />
-          {brief.status === 'Confirmed' ? 'Approved' : 'In Review'}
+          {lifecycle}
         </span>
       </div>
 
@@ -2180,8 +2636,13 @@ function BriefPage(props: {
       {approvalStage !== null && (
         <section className="panel approval-transition-card" role="status" aria-live="polite">
           <div className="approval-transition-head">
-            <span className="eyebrow">MILESTONE UNLOCKED</span>
-            <h2>Launching FreelanceFlow Workspace</h2>
+            <span className="eyebrow">FREELANCEFLOW WORKSPACE</span>
+            <h2>{approvalStage >= 4 ? '✓ Project Created' : 'Launching your FreelanceFlow workspace...'}</h2>
+            <p className="approval-subcopy">
+              {approvalStage >= 4
+                ? 'Your FreelanceFlow workspace is ready with tasks, timeline, client details, and billing.'
+                : 'Converting approved deliverables into project tasks and timeline milestones.'}
+            </p>
           </div>
           <div className="approval-flow-steps">
             {transitionSteps.map((item, idx) => {
@@ -2203,10 +2664,44 @@ function BriefPage(props: {
           {approvalStage >= 4 && (
             <div className="approval-transition-cta">
               <button className="btn btn-primary btn-large" onClick={props.openWorkspace}>
-                Open FreelanceFlow <Icon name="arrow" size={16} />
+                Open Project <Icon name="arrow" size={16} />
               </button>
             </div>
           )}
+        </section>
+      )}
+
+      {brief.status === 'Confirmed' && !hasProject && approvalStage === null && (
+        <section className="panel approval-ready-banner">
+          <div className="approval-ready-copy">
+            <span className="approval-check-circle">
+              <Icon name="check" size={18} />
+            </span>
+            <div>
+              <strong>✓ Brief Approved</strong>
+              <p>Your requirements are ready to become a FreelanceFlow project workspace.</p>
+            </div>
+          </div>
+          <button className="btn btn-primary btn-large" onClick={props.createProject}>
+            Create FreelanceFlow Project <Icon name="arrow" size={16} />
+          </button>
+        </section>
+      )}
+
+      {hasProject && approvalStage === null && (
+        <section className="panel approval-ready-banner is-launched">
+          <div className="approval-ready-copy">
+            <span className="approval-check-circle">
+              <Icon name="folder" size={18} />
+            </span>
+            <div>
+              <strong>✓ Project Created</strong>
+              <p>Your FreelanceFlow workspace is active for this approved brief.</p>
+            </div>
+          </div>
+          <button className="btn btn-primary btn-large" onClick={props.openWorkspace}>
+            Open Project <Icon name="arrow" size={16} />
+          </button>
         </section>
       )}
 
@@ -2214,12 +2709,13 @@ function BriefPage(props: {
         <div className="brief-milestone-left">
           <CircularScore score={completeness} size={78} stroke={7} />
           <div>
-            <span className="eyebrow">{brief.status === 'Confirmed' ? 'BRIEF READY · APPROVED' : 'BRIEF READY'}</span>
-            <h2>Completeness: {completeness}%</h2>
+            <span className="eyebrow">{brief.status === 'Confirmed' ? 'BRIEFREADY · APPROVED' : 'BRIEFREADY · AI ANALYZED'}</span>
+            <h2>Brief Clarity: {completeness}%</h2>
             <div className="milestone-counts">
               <span className="count-pill tone-green">✓ {brief.confirmed.length} Confirmed</span>
               <span className="count-pill tone-yellow">⚠ {brief.unclear.length} Unclear</span>
               <span className="count-pill tone-red">✕ {brief.missing.length} Missing</span>
+              <span className="count-pill tone-purple">{brief.deliverables.length} Deliverables</span>
             </div>
           </div>
         </div>
@@ -2227,14 +2723,19 @@ function BriefPage(props: {
           <button className="btn btn-white" onClick={() => props.setEditing(!props.editing)}>
             <Icon name="edit" size={15} /> {props.editing ? 'Preview Brief' : 'Edit Brief'}
           </button>
-          {brief.status !== 'Confirmed' && (
-            <button className="btn btn-white" onClick={props.confirmBrief}>
-              <Icon name="check" size={15} /> Confirm Brief
+          {brief.status !== 'Confirmed' ? (
+            <button className="btn btn-primary" onClick={props.confirmBrief}>
+              <Icon name="check" size={15} /> Approve Brief
+            </button>
+          ) : !hasProject ? (
+            <button className="btn btn-primary" onClick={props.createProject}>
+              Launch FreelanceFlow Project <Icon name="arrow" size={16} />
+            </button>
+          ) : (
+            <button className="btn btn-primary" onClick={props.openWorkspace}>
+              Open Project <Icon name="arrow" size={16} />
             </button>
           )}
-          <button className="btn btn-primary" onClick={props.createProject}>
-            Approve &amp; Create Project <Icon name="arrow" size={16} />
-          </button>
         </div>
       </section>
 
@@ -2243,7 +2744,7 @@ function BriefPage(props: {
           <div className="panel-heading">
             <div>
               <h2>Edit Project Brief</h2>
-              <p>Reorder items by dragging, refine requirements, or add new questions before approving.</p>
+              <p>Reorder items by dragging, clarify requirements, or refine deliverables before approval.</p>
             </div>
             <span className="edit-badge">
               <Icon name="edit" size={14} /> EDITING MODE
@@ -2257,8 +2758,8 @@ function BriefPage(props: {
             {props.listEditor('Confirmed Requirements', brief.confirmed, 'confirmed')}
             {props.listEditor('Unclear Requirements', brief.unclear, 'unclear')}
             {props.listEditor('Missing Decisions', brief.missing, 'missing')}
-            {props.listEditor('Client Questions', brief.questions, 'questions')}
             {props.listEditor('Deliverables', brief.deliverables, 'deliverables')}
+            {props.listEditor('Client Questions', brief.questions, 'questions')}
           </div>
           <label className="field-label">
             Original client request
@@ -2273,7 +2774,7 @@ function BriefPage(props: {
               className="btn btn-primary"
               onClick={() => {
                 props.setEditing(false)
-                props.toast('Your brief changes have been saved.')
+                props.toast('Brief changes saved.')
               }}
             >
               <Icon name="check" size={16} /> Save changes
@@ -2286,8 +2787,8 @@ function BriefPage(props: {
             <BriefCard
               icon="check"
               title="Confirmed Requirements"
-              badge={`${brief.confirmed.length} confirmed`}
-              caption="Clear scope items captured from the request"
+              badge={`${brief.confirmed.length} from request`}
+              caption="Explicitly stated in the client’s message — verified scope"
               tone="green"
               onEdit={() => props.setEditing(true)}
             >
@@ -2303,15 +2804,15 @@ function BriefPage(props: {
                   ))}
                 </ul>
               ) : (
-                <p className="muted-copy">Nothing here yet — edit your brief to add requirements.</p>
+                <p className="muted-copy">Nothing confirmed yet — edit your brief to add verified requirements.</p>
               )}
             </BriefCard>
 
             <BriefCard
               icon="alert"
               title="Unclear Requirements"
-              badge={`${brief.unclear.length} unclear`}
-              caption="Ambiguous wording worth clarifying with the client"
+              badge={`${brief.unclear.length} needs review`}
+              caption="Ambiguous wording flagged by AI — do not assume as fact"
               tone="amber"
               onEdit={() => props.setEditing(true)}
             >
@@ -2334,8 +2835,8 @@ function BriefPage(props: {
             <BriefCard
               icon="close"
               title="Missing Decisions"
-              badge={`${brief.missing.length} missing`}
-              caption="Essential choices still needed before work begins"
+              badge={`${brief.missing.length} requires input`}
+              caption="Critical decisions missing from the request — needs client input"
               tone="rose"
               onEdit={() => props.setEditing(true)}
             >
@@ -2356,32 +2857,10 @@ function BriefPage(props: {
             </BriefCard>
 
             <BriefCard
-              icon="message"
-              title="Client Questions"
-              badge={`${brief.questions.length} questions`}
-              caption="Ready-to-send questions to close every gap"
-              tone="lavender"
-              onEdit={() => props.setEditing(true)}
-            >
-              {brief.questions.length ? (
-                <ul className="brief-list question-list">
-                  {brief.questions.map((item, index) => (
-                    <li key={index}>
-                      <span className="question-number">{String(index + 1).padStart(2, '0')}</span>
-                      <span>{item}</span>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="muted-copy">Add client questions with Edit brief.</p>
-              )}
-            </BriefCard>
-
-            <BriefCard
               icon="box"
               title="Deliverables"
               badge={`${brief.deliverables.length} deliverables`}
-              caption="Converted into FreelanceFlow tasks upon approval"
+              caption="Becomes your FreelanceFlow task list when the project launches"
               tone="blue"
               onEdit={() => props.setEditing(true)}
             >
@@ -2399,7 +2878,29 @@ function BriefPage(props: {
               )}
             </BriefCard>
 
-            <BriefCard icon="file" title="Original Request" badge="Source" caption="The client’s own words, kept in context" tone="slate">
+            <BriefCard
+              icon="message"
+              title="Client Questions"
+              badge={`${brief.questions.length} questions`}
+              caption="Ready-to-send questions to confirm open items before kickoff"
+              tone="lavender"
+              onEdit={() => props.setEditing(true)}
+            >
+              {brief.questions.length ? (
+                <ul className="brief-list question-list">
+                  {brief.questions.map((item, index) => (
+                    <li key={index}>
+                      <span className="question-number">{String(index + 1).padStart(2, '0')}</span>
+                      <span>{item}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="muted-copy">Add client questions with Edit brief.</p>
+              )}
+            </BriefCard>
+
+            <BriefCard icon="file" title="Original Client Request" badge="Source" caption="The client’s exact message, preserved for reference" tone="slate">
               <blockquote className="original-quote">{brief.original}</blockquote>
             </BriefCard>
           </div>
@@ -2410,7 +2911,7 @@ function BriefPage(props: {
                 <Icon name="spark" size={14} />
               </span>
               <span>
-                <strong>AI Brief Ready.</strong> Review sections, regenerate if needed, or copy for your client.
+                <strong>BriefReady Analysis Complete.</strong> Review items above, copy questions for your client, or approve to launch FreelanceFlow.
               </span>
             </div>
             <div className="toolbar-actions">
@@ -2418,7 +2919,7 @@ function BriefPage(props: {
                 <Icon name="edit" size={15} /> Edit
               </button>
               <button className="btn btn-white" onClick={props.regenerateBrief}>
-                <Icon name="refresh" size={15} /> Regenerate
+                <Icon name="refresh" size={15} /> Re-analyze
               </button>
               <button className="btn btn-white" onClick={props.copyBrief}>
                 <Icon name="copy" size={15} /> Copy
@@ -2428,12 +2929,19 @@ function BriefPage(props: {
 
           <details className="client-details">
             <summary>
-              Set client details for the FreelanceFlow workspace <Icon name="chevron" size={15} />
+              Client details for FreelanceFlow project ({brief.clientName || props.clientName}) <Icon name="chevron" size={15} />
             </summary>
             <div className="client-fields">
               <label className="field-label">
                 Client name
-                <input value={props.clientName} onChange={(event) => props.setClientName(event.target.value)} placeholder="Your client" />
+                <input
+                  value={brief.clientName ?? props.clientName}
+                  onChange={(event) => {
+                    props.updateBrief(brief.id, { clientName: event.target.value })
+                    props.setClientName(event.target.value)
+                  }}
+                  placeholder="Demo Client"
+                />
               </label>
               <label className="field-label">
                 Client email <span>OPTIONAL</span>
@@ -2490,33 +2998,37 @@ function BriefCard({
 
 function BriefsPage({
   briefs,
+  projects,
   search,
   setSearch,
   openBrief,
   startNewBrief,
 }: {
   briefs: Brief[]
+  projects: Project[]
   search: string
   setSearch: (value: string) => void
   openBrief: (id: string) => void
   startNewBrief: () => void
 }) {
+  const lifecycleStages = ['Draft', 'Analyzed', 'Reviewed', 'Approved', 'Project Created'] as const
+
   return (
     <>
       <div className="page-heading heading-row">
         <div>
-          <span className="eyebrow">EVERY GOOD PROJECT STARTS SOMEWHERE</span>
-          <h1>My briefs</h1>
-          <p>Your client requests, turned into structured, client-ready plans.</p>
+          <span className="eyebrow">BRIEFREADY · REQUIREMENT INTELLIGENCE</span>
+          <h1>My Briefs</h1>
+          <p>Structured client requests tracked from AI analysis through approval and project creation.</p>
         </div>
         <button className="btn btn-primary" onClick={startNewBrief}>
-          <Icon name="plus" size={17} /> New brief
+          <Icon name="plus" size={17} /> Create Brief
         </button>
       </div>
       <div className="list-toolbar panel">
         <label className="search-field">
           <Icon name="search" size={17} />
-          <input aria-label="Search briefs" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Find a brief..." />
+          <input aria-label="Search briefs" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search briefs by title or client..." />
         </label>
         <span>
           {briefs.length} {briefs.length === 1 ? 'brief' : 'briefs'}
@@ -2524,36 +3036,59 @@ function BriefsPage({
       </div>
       {briefs.length ? (
         <div className="brief-list-grid">
-          {briefs.map((brief) => (
-            <button className="brief-list-card" key={brief.id} onClick={() => openBrief(brief.id)}>
-              <div className="brief-list-card-head">
-                <span className="list-card-icon">
-                  <Icon name="file" size={18} />
-                </span>
-                <span className={`status-pill ${brief.status === 'Confirmed' ? 'status-confirmed' : 'status-draft'}`}>
-                  <span />
-                  {brief.status}
-                </span>
-              </div>
-              <h3>{brief.title}</h3>
-              <p>
-                {brief.original.slice(0, 130)}
-                {brief.original.length > 130 ? '…' : ''}
-              </p>
-              <div className="brief-list-card-foot">
-                <span>
-                  {brief.category} · {computeCompleteness(brief)}% complete · {new Date(brief.createdAt).toLocaleDateString()}
-                </span>
-                <Icon name="arrow" size={16} />
-              </div>
-            </button>
-          ))}
+          {briefs.map((brief) => {
+            const lifecycle = getBriefLifecycle(brief, projects)
+            const stageIdx = lifecycleStages.indexOf(lifecycle)
+            const statusClass =
+              lifecycle === 'Project Created' || lifecycle === 'Approved' ? 'status-confirmed' : 'status-draft'
+            return (
+              <button className="brief-list-card" key={brief.id} onClick={() => openBrief(brief.id)}>
+                <div className="brief-list-card-head">
+                  <div>
+                    <h3>{brief.title}</h3>
+                    <small className="brief-client-sub">{brief.clientName || 'Demo Client'}</small>
+                  </div>
+                  <span className={`status-pill ${statusClass}`}>
+                    <span />
+                    {lifecycle === 'Analyzed' ? 'AI Analyzed' : lifecycle}
+                  </span>
+                </div>
+
+                <div className="brief-metrics-chips">
+                  <span>{brief.confirmed.length} requirements</span>
+                  <span className="chip-amber">{brief.unclear.length} unclear items</span>
+                  <span className="chip-red">{brief.missing.length} missing decisions</span>
+                  <span>{brief.deliverables.length} deliverables</span>
+                </div>
+
+                <div className="brief-lifecycle-bar" aria-label={`Brief lifecycle: ${lifecycle}`}>
+                  {lifecycleStages.map((stage, idx) => (
+                    <span key={stage} className={`lifecycle-step ${idx <= stageIdx ? 'is-reached' : ''} ${idx === stageIdx ? 'is-current' : ''}`}>
+                      <i>{idx < stageIdx ? '✓' : idx + 1}</i>
+                      <span>{stage}</span>
+                    </span>
+                  ))}
+                </div>
+
+                <div className="brief-list-card-foot">
+                  <span>
+                    {brief.category} · {computeCompleteness(brief)}% clarity {brief.deadline ? `· Due ${formatShortDate(brief.deadline)}` : ''}
+                  </span>
+                  <Icon name="arrow" size={16} />
+                </div>
+              </button>
+            )
+          })}
         </div>
       ) : (
         <EmptyState
-          title={search ? 'No matching briefs' : 'Your first brief is just around the corner'}
-          body={search ? 'Try a different search, or clear the search box.' : 'Bring a client request and BriefReady will turn it into a clear, shareable plan.'}
-          action={search ? 'Clear search' : 'Create a brief'}
+          title={search ? 'No matching briefs' : 'No briefs yet'}
+          body={
+            search
+              ? 'Try a different search, or clear the search box.'
+              : 'Paste a client request and let BriefReady turn it into a structured plan.'
+          }
+          action={search ? 'Clear search' : 'Create Brief'}
           onAction={search ? () => setSearch('') : startNewBrief}
         />
       )}
@@ -2563,12 +3098,14 @@ function BriefsPage({
 
 function ProjectsPage({
   projects,
+  currentDate,
   search,
   setSearch,
   navigateTo,
   startNewBrief,
 }: {
   projects: Project[]
+  currentDate: Date
   search: string
   setSearch: (value: string) => void
   navigateTo: (path: string, projectId?: string) => void
@@ -2578,12 +3115,12 @@ function ProjectsPage({
     <>
       <div className="page-heading heading-row">
         <div>
-          <span className="eyebrow">FREELANCEFLOW WORKSPACES</span>
-          <h1>Your projects</h1>
-          <p>Approved briefs, ready to manage with tasks, timelines, time tracking, and invoices.</p>
+          <span className="eyebrow">FREELANCEFLOW · PROJECT EXECUTION</span>
+          <h1>Your Projects</h1>
+          <p>Manage approved briefs with tasks, timelines, clients, time tracking, and invoices.</p>
         </div>
         <button className="btn btn-primary" onClick={startNewBrief}>
-          <Icon name="plus" size={17} /> New brief
+          <Icon name="plus" size={17} /> Create Brief
         </button>
       </div>
       <div className="list-toolbar panel">
@@ -2600,41 +3137,51 @@ function ProjectsPage({
           {projects.map((project) => {
             const done = project.tasks.filter((task) => task.status === 'Completed').length
             const percent = project.tasks.length ? Math.round((done / project.tasks.length) * 100) : 0
+            const health = getProjectHealth(project, currentDate)
+            const statusClass =
+              health.tone === 'red' ? 'status-overdue' : health.tone === 'amber' ? 'status-draft' : 'status-confirmed'
             return (
               <button className="project-card panel" key={project.id} onClick={() => navigateTo('/projects/workspace', project.id)}>
                 <div className="project-card-top">
                   <span className="project-monogram">{project.name.slice(0, 1).toUpperCase()}</span>
-                  <span className="status-pill status-confirmed">
+                  <span className={`status-pill ${statusClass}`}>
                     <span />
-                    ACTIVE
+                    {health.status}
                   </span>
                 </div>
                 <h3>{project.name}</h3>
                 <p>
-                  {project.description.slice(0, 100)}
-                  {project.description.length > 100 ? '…' : ''}
+                  {project.description.slice(0, 108)}
+                  {project.description.length > 108 ? '…' : ''}
                 </p>
                 <div className="project-meta">
                   <span>
                     <Icon name="users" size={14} />
                     {project.client}
                   </span>
-                  {project.deadline && (
-                    <span>
-                      <Icon name="calendar" size={14} />
-                      {new Date(`${project.deadline}T00:00:00`).toLocaleDateString()}
-                    </span>
-                  )}
+                  <span>
+                    <Icon name="calendar" size={14} />
+                    {project.deadline ? `Due ${formatShortDate(project.deadline)}` : 'Flexible'}
+                  </span>
+                  <span>
+                    <Icon name="clock" size={14} />
+                    {formatHoursCompact(project.seconds)}
+                  </span>
                 </div>
                 <div className="project-progress-copy">
-                  <span>Project progress</span>
+                  <span>{done} / {project.tasks.length} tasks completed</span>
                   <strong>{percent}%</strong>
                 </div>
                 <div className="progress-track">
                   <i style={{ width: `${percent}%` }} />
                 </div>
                 <div className="project-card-bottom">
-                  {done} of {project.tasks.length} tasks complete <Icon name="arrow" size={16} />
+                  <span>
+                    Budget: {project.budgetTotal ? `${formatCompactCurrency(project.budgetSpent ?? 0)} / ${formatCompactCurrency(project.budgetTotal)}` : 'Not set'}
+                  </span>
+                  <span className="open-link">
+                    Open Workspace <Icon name="arrow" size={15} />
+                  </span>
                 </div>
               </button>
             )
@@ -2642,19 +3189,14 @@ function ProjectsPage({
         </div>
       ) : (
         <EmptyState
-          title={search ? 'No matching projects' : 'Your next project is one brief away'}
-          body={search ? 'Try another search.' : 'Create a brief, approve the plan, and launch your first FreelanceFlow workspace.'}
-          action={search ? 'Clear search' : 'Create a brief'}
+          title={search ? 'No matching projects' : 'No projects yet'}
+          body={search ? 'Try another search term.' : 'Approve a brief to launch your first FreelanceFlow workspace.'}
+          action={search ? 'Clear search' : 'Create Brief'}
           onAction={search ? () => setSearch('') : startNewBrief}
         />
       )}
     </>
   )
-}
-
-function formatHms(seconds: number): string {
-  const s = Math.max(0, Math.floor(seconds))
-  return `${String(Math.floor(s / 3600)).padStart(2, '0')}:${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
 }
 
 function Workspace({
@@ -2673,9 +3215,14 @@ function Workspace({
   editTaskTitle,
   setEditTaskTitle,
   updateTask,
-  elapsed,
+  sessionElapsed,
+  totalElapsed,
   totalSeconds,
+  sessionSeconds,
   timerActive,
+  onStartTimer,
+  onPauseTimer,
+  onStopTimer,
   setToast,
   openInvoice,
   openScopeModal,
@@ -2696,46 +3243,36 @@ function Workspace({
   editTaskTitle: string
   setEditTaskTitle: (value: string) => void
   updateTask: (id: string, changes: Partial<Task>) => void
-  elapsed: string
+  sessionElapsed: string
+  totalElapsed: string
   totalSeconds: number
+  sessionSeconds: number
   timerActive: boolean
+  onStartTimer: () => void
+  onPauseTimer: () => void
+  onStopTimer: () => void
   setToast: (value: string) => void
   openInvoice: () => void
   openScopeModal: () => void
   navigateTo: (path: string) => void
 }) {
-  const tabs = ['Overview', 'Tasks', 'Timeline', 'Client', 'Files', 'Time', 'Invoices']
+  const tabs = ['Overview', 'Tasks', 'Timeline', 'Client', 'Files', 'Time Tracking', 'Invoices']
   const [editingClient, setEditingClient] = useState(false)
   const [clientDraftName, setClientDraftName] = useState(project.client)
   const [clientDraftEmail, setClientDraftEmail] = useState(project.email)
 
   const completed = project.tasks.filter((task) => task.status === 'Completed').length
-  const overdueCount = project.tasks.filter((task) => task.status === 'Overdue').length
   const progress = project.tasks.length ? Math.round((completed / project.tasks.length) * 100) : 0
-
-  const pastDeadline = project.deadline ? new Date(`${project.deadline}T23:59:59`) < currentDate && progress < 100 : false
-  const healthTone = overdueCount > 0 || pastDeadline ? 'red' : progress < 25 && project.tasks.length > 0 ? 'amber' : 'green'
-  const healthLabel = healthTone === 'red' ? 'At Risk' : healthTone === 'amber' ? 'Watch' : 'Healthy'
-  const deadlineStatus = pastDeadline ? 'Past due' : project.deadline ? 'On track' : 'Flexible'
+  const health = getProjectHealth(project, currentDate)
+  const statusPillClass = health.tone === 'red' ? 'status-overdue' : health.tone === 'amber' ? 'status-draft' : 'status-confirmed'
 
   const selectFiles = (event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? [])
     if (files.length) {
       updateProject({ files: [...project.files, ...files.map((file) => file.name)] })
-      setToast(`${files.length} file${files.length === 1 ? '' : 's'} added to the workspace.`)
+      setToast(`${files.length} file${files.length === 1 ? '' : 's'} added to workspace.`)
     }
     event.target.value = ''
-  }
-
-  const timerAction = () => {
-    if (timerActive) {
-      const extra = Math.max(0, Math.floor((Date.now() - Number(project.timerStartedAt)) / 1000))
-      updateProject({ seconds: project.seconds + extra, timerStartedAt: undefined })
-      setToast('Time saved to this project.')
-    } else {
-      updateProject({ timerStartedAt: String(Date.now()) })
-      setToast('Timer started. Keep creating.')
-    }
   }
 
   const statusClass = (status: TaskStatus) => {
@@ -2754,6 +3291,7 @@ function Workspace({
   const invoiceStatusClass = (status: string) => {
     if (status === 'Paid') return 'status-confirmed'
     if (status === 'Overdue') return 'status-overdue'
+    if (status === 'Sent') return 'status-progress'
     return 'status-draft'
   }
 
@@ -2767,21 +3305,32 @@ function Workspace({
           <div className="workspace-header-main">
             <div className="workspace-title-block">
               <div className="workspace-badges-row">
-                <span className="status-pill status-confirmed">
-                  <span />
-                  ACTIVE
-                </span>
+                <select
+                  aria-label="Project status"
+                  className={`status-select ${statusPillClass}`}
+                  value={project.status ?? health.status}
+                  onChange={(e) => updateProject({ status: e.target.value as ProjectStatus })}
+                >
+                  <option value="On Track">On Track</option>
+                  <option value="At Risk">At Risk</option>
+                  <option value="Completed">Completed</option>
+                  <option value="On Hold">On Hold</option>
+                </select>
                 <span className="workspace-pct-badge">{progress}% Complete</span>
                 {project.deadline && (
                   <span className="workspace-deadline-badge">
-                    <Icon name="calendar" size={13} /> Deadline:{' '}
-                    {new Date(`${project.deadline}T00:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
+                    <Icon name="calendar" size={13} /> Due {formatShortDate(project.deadline)}
+                  </span>
+                )}
+                {project.budgetTotal && (
+                  <span className="workspace-deadline-badge">
+                    Budget: {formatCompactCurrency(project.budgetSpent ?? 0)} / {formatCompactCurrency(project.budgetTotal)}
                   </span>
                 )}
               </div>
               <h1>{project.name}</h1>
               <p>
-                {project.client} <span>·</span> {completed} of {project.tasks.length} tasks completed
+                {project.client} <span>·</span> {completed} / {project.tasks.length} tasks completed <span>·</span> {formatHoursCompact(totalSeconds)} tracked
               </p>
             </div>
             <div className="workspace-header-progress">
@@ -2816,14 +3365,14 @@ function Workspace({
           <div className="workspace-overview-grid">
             <section className="panel overview-main">
               <span className="eyebrow">PROJECT OVERVIEW</span>
-              <h2>A good plan, ready to deliver.</h2>
+              <h2>Approved brief in active delivery.</h2>
               <p>{project.description}</p>
               <div className="overview-meta">
                 <span>
                   <Icon name="calendar" size={16} />
                   <span>
                     <small>DEADLINE</small>
-                    <strong>{project.deadline ? new Date(`${project.deadline}T00:00:00`).toLocaleDateString() : 'Not set'}</strong>
+                    <strong>{formatShortDate(project.deadline)}</strong>
                   </span>
                 </span>
                 <span>
@@ -2836,8 +3385,19 @@ function Workspace({
                 <span>
                   <Icon name="clock" size={16} />
                   <span>
-                    <small>TIME TRACKED</small>
-                    <strong>{elapsed}</strong>
+                    <small>TRACKED TIME</small>
+                    <strong>{formatHoursCompact(totalSeconds)}</strong>
+                  </span>
+                </span>
+                <span>
+                  <Icon name="currency" size={16} />
+                  <span>
+                    <small>BUDGET</small>
+                    <strong>
+                      {project.budgetTotal
+                        ? `${formatCompactCurrency(project.budgetSpent ?? 0)} / ${formatCompactCurrency(project.budgetTotal)}`
+                        : 'Not set'}
+                    </strong>
                   </span>
                 </span>
               </div>
@@ -2847,12 +3407,12 @@ function Workspace({
               <div className="panel-heading">
                 <div>
                   <span className="eyebrow">PROJECT HEALTH</span>
-                  <h3 className={`health-status health-${healthTone}`}>
+                  <h3 className={`health-status health-${health.tone}`}>
                     <span className="health-dot" />
-                    {healthLabel}
+                    {health.status}
                   </h3>
                 </div>
-                <span className={`health-shield tone-${healthTone}`}>
+                <span className={`health-shield tone-${health.tone}`}>
                   <Icon name="shield" size={18} />
                 </span>
               </div>
@@ -2862,13 +3422,25 @@ function Workspace({
                   <strong>{progress}%</strong>
                 </div>
                 <div>
-                  <span>Deadline</span>
-                  <strong>{deadlineStatus}</strong>
-                </div>
-                <div>
                   <span>Tasks</span>
                   <strong>
-                    {completed} / {project.tasks.length} completed
+                    {completed} / {project.tasks.length}
+                  </strong>
+                </div>
+                <div>
+                  <span>Time</span>
+                  <strong>{formatHoursCompact(totalSeconds)}</strong>
+                </div>
+                <div>
+                  <span>Deadline</span>
+                  <strong>{formatShortDate(project.deadline)}</strong>
+                </div>
+                <div>
+                  <span>Budget</span>
+                  <strong>
+                    {project.budgetTotal
+                      ? `${formatCompactCurrency(project.budgetSpent ?? 0)} / ${formatCompactCurrency(project.budgetTotal)}`
+                      : 'Not set'}
                   </strong>
                 </div>
               </div>
@@ -2881,9 +3453,9 @@ function Workspace({
                 <Icon name="alert" size={19} />
               </span>
               <div>
-                <span className="scope-alert-kicker">⚠ Potential Scope Change</span>
+                <span className="scope-alert-kicker">⚠ BriefReady Scope Guard</span>
                 <strong>“Add mobile application”</strong>
-                <p>This requirement was not included in the approved brief.</p>
+                <p>This request was not included in the approved brief. Review before adding to project scope.</p>
               </div>
             </div>
             <button className="btn btn-white" onClick={openScopeModal}>
@@ -2895,8 +3467,8 @@ function Workspace({
             <section className="panel">
               <div className="panel-heading">
                 <div>
-                  <h3>Next up</h3>
-                  <p>Upcoming deliverables and tasks.</p>
+                  <h3>Active Tasks</h3>
+                  <p>Next deliverables on your plate.</p>
                 </div>
                 <button className="text-button" onClick={() => setTab('Tasks')}>
                   All tasks <Icon name="arrow" size={15} />
@@ -2904,11 +3476,12 @@ function Workspace({
               </div>
               {project.tasks
                 .filter((task) => task.status !== 'Completed')
-                .slice(0, 3)
+                .slice(0, 4)
                 .map((task) => (
                   <div className="next-task" key={task.id}>
                     <span className="task-unchecked" />
                     <span>{task.title}</span>
+                    {task.deadline && <small className="task-date-muted">{formatShortDate(task.deadline)}</small>}
                     <span className={`status-pill ${statusClass(task.status)}`}>{task.status.toUpperCase()}</span>
                   </div>
                 ))}
@@ -2918,30 +3491,30 @@ function Workspace({
             <section className="panel">
               <div className="panel-heading">
                 <div>
-                  <h3>Quick actions</h3>
-                  <p>Keep the momentum going.</p>
+                  <h3>Workspace Actions</h3>
+                  <p>Jump straight into delivery tools.</p>
                 </div>
               </div>
               <div className="quick-action-list">
                 <button onClick={() => setTab('Tasks')}>
                   <span className="quick-action-icon">
-                    <Icon name="check" size={16} />
+                    <Icon name="tasks" size={16} />
                   </span>
-                  Add or update tasks
+                  Manage tasks &amp; deliverables
                   <Icon name="chevron" size={15} />
                 </button>
-                <button onClick={() => setTab('Time')}>
+                <button onClick={() => setTab('Time Tracking')}>
                   <span className="quick-action-icon">
                     <Icon name="clock" size={16} />
                   </span>
-                  Track your time
+                  Track billable time ({totalElapsed})
                   <Icon name="chevron" size={15} />
                 </button>
                 <button onClick={() => setTab('Invoices')}>
                   <span className="quick-action-icon">
-                    <Icon name="file" size={16} />
+                    <Icon name="invoice" size={16} />
                   </span>
-                  Manage invoices
+                  Manage project invoices
                   <Icon name="chevron" size={15} />
                 </button>
               </div>
@@ -2954,9 +3527,9 @@ function Workspace({
         <section className="panel workspace-panel">
           <div className="panel-heading">
             <div>
-              <h2>Project tasks</h2>
+              <h2>Project Tasks</h2>
               <p>
-                {completed} of {project.tasks.length} completed. Organize priorities and status below.
+                {completed} of {project.tasks.length} completed. Derived from approved brief deliverables.
               </p>
             </div>
             <span className="status-pill status-confirmed">{progress}% complete</span>
@@ -3000,12 +3573,19 @@ function Workspace({
                       <>
                         <button
                           className={`task-check ${task.status === 'Completed' ? 'task-checked' : ''}`}
-                          aria-label={task.status === 'Completed' ? 'Mark task incomplete' : 'Mark task complete'}
+                          aria-label={task.status === 'Completed' ? 'Mark task To Do' : 'Mark task Completed'}
                           onClick={() => updateTask(task.id, { status: task.status === 'Completed' ? 'To Do' : 'Completed' })}
                         >
                           {task.status === 'Completed' && <Icon name="check" size={13} />}
                         </button>
-                        <span className="task-title">{task.title}</span>
+                        <div className="task-main-copy">
+                          <span className="task-title">{task.title}</span>
+                          <div className="task-sub-meta">
+                            {task.sourceDeliverable && <span className="deliverable-tag">Deliverable: {task.sourceDeliverable}</span>}
+                            {task.assignee && <span>{task.assignee}</span>}
+                            {task.deadline && <span>Due {formatShortDate(task.deadline)}</span>}
+                          </div>
+                        </div>
                       </>
                     )}
                     <button
@@ -3025,14 +3605,14 @@ function Workspace({
                       value={task.status}
                       onChange={(event) => updateTask(task.id, { status: event.target.value as TaskStatus })}
                     >
-                      <option value="To Do">TO DO</option>
-                      <option value="In Progress">IN PROGRESS</option>
-                      <option value="Completed">COMPLETED</option>
-                      <option value="Overdue">OVERDUE</option>
+                      <option value="To Do">To Do</option>
+                      <option value="In Progress">In Progress</option>
+                      <option value="Completed">Completed</option>
                     </select>
                     <button
                       className="icon-btn"
                       title="Edit task"
+                      aria-label={`Edit ${task.title}`}
                       onClick={() => {
                         if (editTaskId === task.id) {
                           updateTask(task.id, { title: editTaskTitle.trim() || task.title })
@@ -3048,6 +3628,7 @@ function Workspace({
                     <button
                       className="icon-btn danger"
                       title="Delete task"
+                      aria-label={`Delete ${task.title}`}
                       onClick={() => updateProject({ tasks: project.tasks.filter((item) => item.id !== task.id) })}
                     >
                       <Icon name="trash" size={16} />
@@ -3057,13 +3638,12 @@ function Workspace({
               })}
             </div>
           ) : (
-            <div className="empty-inline">
-              <span className="empty-icon">
-                <Icon name="check" size={20} />
-              </span>
-              <strong>No tasks yet</strong>
-              <p>Add a task to get this project moving.</p>
-            </div>
+            <EmptyState
+              title="No tasks yet"
+              body="Tasks will appear here when a project is created from an approved brief."
+              action="Switch to Overview"
+              onAction={() => setTab('Overview')}
+            />
           )}
         </section>
       )}
@@ -3072,13 +3652,12 @@ function Workspace({
         <section className="panel workspace-panel">
           <div className="panel-heading">
             <div>
-              <h2>Project timeline</h2>
-              <p>Milestones, active tasks, and your delivery target.</p>
+              <h2>Project Timeline</h2>
+              <p>From approved brief through milestone delivery.</p>
             </div>
             {project.deadline && (
               <span className="workspace-deadline-badge">
-                <Icon name="calendar" size={13} /> Target:{' '}
-                {new Date(`${project.deadline}T00:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+                <Icon name="calendar" size={13} /> Final Delivery: {formatShortDate(project.deadline)}
               </span>
             )}
           </div>
@@ -3089,11 +3668,11 @@ function Workspace({
               </span>
               <div className="timeline-card">
                 <div className="timeline-card-top">
-                  <span className="timeline-date">{currentDate.toLocaleDateString()}</span>
-                  <span className="status-pill status-confirmed">Completed</span>
+                  <span className="timeline-date">STEP 01 · BRIEFREADY</span>
+                  <span className="status-pill status-confirmed">Approved</span>
                 </div>
-                <h3>Brief approved &amp; project kicked off</h3>
-                <p>Structured brief approved and FreelanceFlow workspace initialized.</p>
+                <h3>Brief approved &amp; project created</h3>
+                <p>Structured requirements approved and converted into FreelanceFlow deliverables.</p>
               </div>
             </div>
             {project.tasks.map((task) => {
@@ -3110,12 +3689,15 @@ function Workspace({
                   <div className="timeline-card">
                     <div className="timeline-card-top">
                       <span className="timeline-date">
-                        {project.deadline ? `Target · ${new Date(`${project.deadline}T00:00:00`).toLocaleDateString()}` : 'Milestone'}
+                        {task.deadline ? `Due ${formatShortDate(task.deadline)}` : 'Deliverable'}
                       </span>
-                      <span className={`status-pill ${statusClass(task.status)}`}>{task.status.toUpperCase()}</span>
+                      <span className={`status-pill ${statusClass(task.status)}`}>{task.status}</span>
                     </div>
                     <h3>{task.title}</h3>
-                    <p>Priority: {task.priority ?? 'Medium'}</p>
+                    <p>
+                      Priority: {task.priority ?? 'Medium'}
+                      {task.assignee ? ` · Assignee: ${task.assignee}` : ''}
+                    </p>
                   </div>
                 </div>
               )
@@ -3127,11 +3709,11 @@ function Workspace({
                 </span>
                 <div className="timeline-card timeline-deadline-card">
                   <div className="timeline-card-top">
-                    <span className="timeline-date">PROJECT DEADLINE</span>
-                    <span className="workspace-deadline-badge">{new Date(`${project.deadline}T00:00:00`).toLocaleDateString()}</span>
+                    <span className="timeline-date">TARGET LAUNCH</span>
+                    <span className="workspace-deadline-badge">{formatShortDate(project.deadline)}</span>
                   </div>
-                  <h3>Final project delivery</h3>
-                  <p>Review all deliverables and finalize client sign-off.</p>
+                  <h3>Final Delivery</h3>
+                  <p>Complete final review and handoff with {project.client}.</p>
                 </div>
               </div>
             )}
@@ -3143,8 +3725,8 @@ function Workspace({
         <section className="panel workspace-panel">
           <div className="panel-heading">
             <div>
-              <h2>Client details</h2>
-              <p>Keep important project contacts and status close at hand.</p>
+              <h2>Client Details</h2>
+              <p>Primary stakeholder and approved project scope.</p>
             </div>
             <span className="status-pill status-confirmed">
               <span />
@@ -3159,21 +3741,10 @@ function Workspace({
                 <p>{project.email || 'No email address added yet'}</p>
               </div>
               <div className="client-actions">
-                {project.email ? (
+                {project.email && (
                   <a className="btn btn-primary" href={`mailto:${project.email}`}>
-                    <Icon name="mail" size={15} /> Contact Client
+                    <Icon name="mail" size={15} /> Email Client
                   </a>
-                ) : (
-                  <button
-                    className="btn btn-primary"
-                    onClick={() => {
-                      setClientDraftName(project.client)
-                      setClientDraftEmail(project.email)
-                      setEditingClient(true)
-                    }}
-                  >
-                    <Icon name="mail" size={15} /> Add Contact Email
-                  </button>
                 )}
                 <button
                   className="btn btn-white"
@@ -3215,7 +3786,7 @@ function Workspace({
             )}
 
             <div className="client-project-info">
-              <span className="eyebrow">PROJECT SCOPE SUMMARY</span>
+              <span className="eyebrow">APPROVED SCOPE SUMMARY</span>
               <p>{project.description}</p>
               <div className="client-meta-footer">
                 <span className="project-info-meta">
@@ -3236,8 +3807,8 @@ function Workspace({
         <section className="panel workspace-panel">
           <div className="panel-heading">
             <div>
-              <h2>Project files</h2>
-              <p>Keep project assets together in one place.</p>
+              <h2>Project Files</h2>
+              <p>Brief exports, design assets, and client handoff documents.</p>
             </div>
             <label className="btn btn-white file-picker">
               <Icon name="upload" size={15} /> Upload files
@@ -3249,8 +3820,8 @@ function Workspace({
             <span className="upload-icon">
               <Icon name="upload" size={21} />
             </span>
-            <strong>Drop in a file, or browse to upload</strong>
-            <small>Files are listed for this browser demo; they are not uploaded to a server.</small>
+            <strong>Drop files here, or browse to attach</strong>
+            <small>Attachments are stored in your Demo Workspace session.</small>
           </label>
           {project.files.length ? (
             <div className="file-list">
@@ -3261,10 +3832,11 @@ function Workspace({
                   </span>
                   <span>
                     <strong>{file}</strong>
-                    <small>Added to this demo workspace</small>
+                    <small>Attached to {project.name}</small>
                   </span>
                   <button
                     className="icon-btn danger"
+                    aria-label={`Remove ${file}`}
                     title={`Remove ${file}`}
                     onClick={() => updateProject({ files: project.files.filter((_, i) => i !== index) })}
                   >
@@ -3276,43 +3848,53 @@ function Workspace({
           ) : (
             <div className="file-empty">
               <Icon name="folder" size={19} />
-              <span>No files added yet.</span>
+              <span>No files attached yet.</span>
             </div>
           )}
         </section>
       )}
 
-      {tab === 'Time' && (
+      {tab === 'Time Tracking' && (
         <section className="panel timer-panel">
           <span className="timer-icon">
             <Icon name="clock" size={23} />
           </span>
-          <span className="eyebrow">TIME TRACKING</span>
+          <span className="eyebrow">CURRENT TIMER</span>
           <h2>{project.name}</h2>
-          <p>Keep an accurate record of hours spent delivering this project.</p>
+          <p>{project.tasks.find((t) => t.id === project.activeTaskId)?.title ?? project.tasks[0]?.title ?? 'Active deliverable'}</p>
           <div className={`timer-display ${timerActive ? 'timer-display-active' : ''}`} aria-live="polite">
-            {elapsed}
+            {sessionElapsed}
           </div>
           <span className={`timer-status ${timerActive ? 'timer-running' : ''}`}>
             <i />
-            {timerActive ? 'Timer is actively recording' : 'Ready to track time'}
+            {timerActive ? 'Recording session' : sessionSeconds > 0 ? 'Session paused' : 'Ready to track time'}
           </span>
-          <button className={`btn btn-large ${timerActive ? 'btn-stop' : 'btn-primary'} timer-toggle`} onClick={timerAction}>
-            <Icon name={timerActive ? 'pause' : 'play'} size={16} />
-            {timerActive ? 'Stop Timer' : 'Start Timer'}
-          </button>
+          <div className="timer-controls-row">
+            {!timerActive ? (
+              <button className="btn btn-primary btn-large" onClick={onStartTimer}>
+                <Icon name="play" size={16} /> Start
+              </button>
+            ) : (
+              <button className="btn btn-white btn-large" onClick={onPauseTimer}>
+                <Icon name="pause" size={16} /> Pause
+              </button>
+            )}
+            <button className="btn btn-stop btn-large" disabled={!timerActive && sessionSeconds === 0} onClick={onStopTimer}>
+              <Icon name="stop" size={16} /> Stop &amp; Log
+            </button>
+          </div>
           <div className="timer-metrics-grid">
             <div className="timer-metric-box">
               <small>TODAY’S TIME</small>
-              <strong>{formatHms(totalSeconds)}</strong>
+              <strong>{formatHoursCompact(9000 + sessionSeconds)}</strong>
             </div>
             <div className="timer-metric-box">
-              <small>THIS WEEK’S TIME</small>
-              <strong>{formatHms(totalSeconds)}</strong>
+              <small>THIS WEEK</small>
+              <strong>{formatHoursCompact(totalSeconds)}</strong>
             </div>
             <div className="timer-metric-box">
               <small>TOTAL PROJECT TIME</small>
-              <strong>{elapsed}</strong>
+              <strong>{totalElapsed}</strong>
             </div>
           </div>
         </section>
@@ -3323,10 +3905,10 @@ function Workspace({
           <div className="panel-heading">
             <div>
               <h2>Invoices</h2>
-              <p>Track project billing and payment status for {project.client}.</p>
+              <p>Project billing connected to {project.client}.</p>
             </div>
             <button className="btn btn-primary" onClick={openInvoice}>
-              <Icon name="plus" size={16} /> Add invoice
+              <Icon name="plus" size={16} /> Create Invoice
             </button>
           </div>
           {project.invoices.length ? (
@@ -3343,29 +3925,34 @@ function Workspace({
                 <div className="invoice-row" key={`${invoice.name}-${index}`}>
                   <span>
                     <span className="file-type">
-                      <Icon name="file" size={15} />
+                      <Icon name="invoice" size={15} />
                     </span>
-                    <strong>{invoice.name}</strong>
+                    <span className="invoice-name-stack">
+                      <strong>{invoice.number || `#INV-00${index + 1}`}</strong>
+                      <small>{invoice.name}</small>
+                    </span>
                   </span>
                   <span className="invoice-client-cell">{project.client}</span>
-                  <strong>${invoice.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}</strong>
-                  <span>{invoice.due ? new Date(`${invoice.due}T00:00:00`).toLocaleDateString() : 'Not set'}</span>
-                  <button
-                    type="button"
-                    className={`status-pill invoice-status-btn ${invoiceStatusClass(invoice.status)}`}
-                    title="Click to cycle invoice status"
-                    onClick={() => {
-                      const nextStatus = invoice.status === 'Pending' ? 'Paid' : invoice.status === 'Paid' ? 'Overdue' : 'Pending'
+                  <strong>{formatCurrency(invoice.amount)}</strong>
+                  <span>{formatShortDate(invoice.due)}</span>
+                  <select
+                    aria-label={`Invoice status for ${invoice.number || invoice.name}`}
+                    className={`status-select ${invoiceStatusClass(invoice.status)}`}
+                    value={invoice.status}
+                    onChange={(e) =>
                       updateProject({
-                        invoices: project.invoices.map((entry, i) => (i === index ? { ...entry, status: nextStatus } : entry)),
+                        invoices: project.invoices.map((entry, i) => (i === index ? { ...entry, status: e.target.value as InvoiceStatus } : entry)),
                       })
-                    }}
+                    }
                   >
-                    <span />
-                    {invoice.status}
-                  </button>
+                    <option value="Draft">Draft</option>
+                    <option value="Sent">Sent</option>
+                    <option value="Paid">Paid</option>
+                    <option value="Overdue">Overdue</option>
+                  </select>
                   <button
                     className="icon-btn danger"
+                    aria-label={`Delete ${invoice.number || invoice.name}`}
                     title="Delete invoice"
                     onClick={() => updateProject({ invoices: project.invoices.filter((_, i) => i !== index) })}
                   >
@@ -3377,12 +3964,585 @@ function Workspace({
           ) : (
             <EmptyState
               title="No invoices yet"
-              body="Add an invoice to keep a clean record of project deposits and milestones."
-              action="Add your first invoice"
+              body="Create an invoice linked to this project to track deposits and milestone payments."
+              action="Create Invoice"
               onAction={openInvoice}
             />
           )}
         </section>
+      )}
+    </>
+  )
+}
+
+function GlobalTasksPage({
+  projects,
+  taskDraft,
+  setTaskDraft,
+  taskPriorityDraft,
+  setTaskPriorityDraft,
+  onAddTask,
+  onUpdateTask,
+  onDeleteTask,
+  openProject,
+  startNewBrief,
+}: {
+  projects: Project[]
+  taskDraft: string
+  setTaskDraft: (value: string) => void
+  taskPriorityDraft: TaskPriority
+  setTaskPriorityDraft: (value: TaskPriority) => void
+  onAddTask: (event: FormEvent, projectId?: string) => void
+  onUpdateTask: (taskId: string, changes: Partial<Task>, projectId?: string) => void
+  onDeleteTask: (projectId: string, taskId: string) => void
+  openProject: (projectId: string) => void
+  startNewBrief: () => void
+}) {
+  const [statusFilter, setStatusFilter] = useState<'All' | 'To Do' | 'In Progress' | 'Completed'>('All')
+  const [selectedProjectId, setSelectedProjectId] = useState(projects[0]?.id ?? '')
+
+  const activePid = projects.some((p) => p.id === selectedProjectId) ? selectedProjectId : projects[0]?.id ?? ''
+  const allTasks = projects.flatMap((p) => p.tasks.map((t) => ({ ...t, projectId: p.id, projectName: p.name })))
+  const filteredTasks = allTasks.filter((t) => {
+    if (statusFilter !== 'All' && t.status !== statusFilter) return false
+    return true
+  })
+
+  const statusClass = (status: TaskStatus) => {
+    if (status === 'Completed') return 'task-status-completed'
+    if (status === 'In Progress') return 'task-status-progress'
+    return 'task-status-todo'
+  }
+
+  return (
+    <>
+      <div className="page-heading heading-row">
+        <div>
+          <span className="eyebrow">FREELANCEFLOW · DELIVERABLES</span>
+          <h1>Tasks</h1>
+          <p>Track To Do, In Progress, and Completed deliverables generated from approved briefs.</p>
+        </div>
+        {projects.length > 0 && (
+          <div className="filter-pills" role="tablist" aria-label="Filter tasks by status">
+            {(['All', 'To Do', 'In Progress', 'Completed'] as const).map((status) => (
+              <button
+                key={status}
+                role="tab"
+                aria-selected={statusFilter === status}
+                className={`filter-pill ${statusFilter === status ? 'is-active' : ''}`}
+                onClick={() => setStatusFilter(status)}
+              >
+                {status}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {projects.length ? (
+        <section className="panel workspace-panel">
+          <form className="add-task-form" onSubmit={(e) => onAddTask(e, activePid)}>
+            <select
+              aria-label="Target project"
+              className="task-priority-select"
+              value={activePid}
+              onChange={(e) => setSelectedProjectId(e.target.value)}
+            >
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            <input
+              aria-label="New task"
+              placeholder="Add a deliverable or task..."
+              value={taskDraft}
+              onChange={(e) => setTaskDraft(e.target.value)}
+            />
+            <select
+              aria-label="Task priority"
+              className="task-priority-select"
+              value={taskPriorityDraft}
+              onChange={(e) => setTaskPriorityDraft(e.target.value as TaskPriority)}
+            >
+              <option value="High">High priority</option>
+              <option value="Medium">Medium priority</option>
+              <option value="Low">Low priority</option>
+            </select>
+            <button type="submit" className="btn btn-primary" disabled={!taskDraft.trim()}>
+              <Icon name="plus" size={16} /> Add task
+            </button>
+          </form>
+
+          {filteredTasks.length ? (
+            <div className="task-table">
+              {filteredTasks.map((task) => {
+                const priority = task.priority ?? 'Medium'
+                return (
+                  <div className={`task-row ${task.status === 'Completed' ? 'task-done' : ''}`} key={task.id}>
+                    <button
+                      className={`task-check ${task.status === 'Completed' ? 'task-checked' : ''}`}
+                      aria-label={task.status === 'Completed' ? 'Mark task To Do' : 'Mark task Completed'}
+                      onClick={() => onUpdateTask(task.id, { status: task.status === 'Completed' ? 'To Do' : 'Completed' }, task.projectId)}
+                    >
+                      {task.status === 'Completed' && <Icon name="check" size={13} />}
+                    </button>
+                    <div className="task-main-copy">
+                      <span className="task-title">{task.title}</span>
+                      <div className="task-sub-meta">
+                        <button type="button" className="text-button task-project-link" onClick={() => openProject(task.projectId)}>
+                          {task.projectName}
+                        </button>
+                        {task.sourceDeliverable && <span className="deliverable-tag">Deliverable: {task.sourceDeliverable}</span>}
+                        {task.assignee && <span>{task.assignee}</span>}
+                        {task.deadline && <span>Due {formatShortDate(task.deadline)}</span>}
+                      </div>
+                    </div>
+                    <span className={`priority-pill priority-${priority.toLowerCase()}`}>{priority.toUpperCase()}</span>
+                    <select
+                      aria-label={`Status for ${task.title}`}
+                      className={`task-status-select ${statusClass(task.status)}`}
+                      value={task.status}
+                      onChange={(e) => onUpdateTask(task.id, { status: e.target.value as TaskStatus }, task.projectId)}
+                    >
+                      <option value="To Do">To Do</option>
+                      <option value="In Progress">In Progress</option>
+                      <option value="Completed">Completed</option>
+                    </select>
+                    <button
+                      className="icon-btn danger"
+                      aria-label={`Delete ${task.title}`}
+                      onClick={() => onDeleteTask(task.projectId, task.id)}
+                    >
+                      <Icon name="trash" size={16} />
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+          ) : (
+            <EmptyState
+              title="No matching tasks"
+              body="No tasks match the selected status filter."
+              action="Show all tasks"
+              onAction={() => setStatusFilter('All')}
+            />
+          )}
+        </section>
+      ) : (
+        <EmptyState
+          title="No tasks yet"
+          body="Tasks will appear here when a project is created from an approved brief."
+          action="Create Brief"
+          onAction={startNewBrief}
+        />
+      )}
+    </>
+  )
+}
+
+function ClientsPage({
+  projects,
+  openProject,
+  onUpdateClient,
+  startNewBrief,
+}: {
+  projects: Project[]
+  openProject: (projectId: string) => void
+  onUpdateClient: (prevClientName: string, newName: string, newEmail: string) => void
+  startNewBrief: () => void
+}) {
+  const [editingClient, setEditingClient] = useState<string | null>(null)
+  const [draftName, setDraftName] = useState('')
+  const [draftEmail, setDraftEmail] = useState('')
+
+  const clients = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        name: string
+        email: string
+        activeProjects: number
+        totalProjects: number
+        lastActivity: string
+        primaryProjectId: string
+      }
+    >()
+    projects.forEach((p) => {
+      const existing = map.get(p.client)
+      const isCompleted = p.status === 'Completed'
+      if (existing) {
+        existing.totalProjects += 1
+        if (!isCompleted) existing.activeProjects += 1
+        if (!existing.email && p.email) existing.email = p.email
+      } else {
+        map.set(p.client, {
+          name: p.client,
+          email: p.email || 'client@example.com',
+          activeProjects: isCompleted ? 0 : 1,
+          totalProjects: 1,
+          lastActivity: p.deadline ? `Milestone due ${formatShortDate(p.deadline)}` : 'Active workspace',
+          primaryProjectId: p.id,
+        })
+      }
+    })
+    return Array.from(map.values())
+  }, [projects])
+
+  return (
+    <>
+      <div className="page-heading heading-row">
+        <div>
+          <span className="eyebrow">FREELANCEFLOW · CLIENT DIRECTORY</span>
+          <h1>Clients</h1>
+          <p>Active client relationships connected to your approved briefs and projects.</p>
+        </div>
+        <button className="btn btn-primary" onClick={startNewBrief}>
+          <Icon name="plus" size={17} /> Create Brief
+        </button>
+      </div>
+
+      {clients.length ? (
+        <section className="panel workspace-panel">
+          <div className="clients-table">
+            <div className="clients-table-head">
+              <span>CLIENT NAME</span>
+              <span>EMAIL</span>
+              <span>ACTIVE PROJECTS</span>
+              <span>TOTAL PROJECTS</span>
+              <span>LAST ACTIVITY</span>
+              <span />
+            </div>
+            {clients.map((client) => (
+              <div className="clients-table-row" key={client.name}>
+                <span className="client-name-cell">
+                  <span className="project-monogram">{client.name.slice(0, 1).toUpperCase()}</span>
+                  <strong>{client.name}</strong>
+                </span>
+                <span>{client.email}</span>
+                <span>
+                  <span className="status-pill status-confirmed">{client.activeProjects} active</span>
+                </span>
+                <strong>{client.totalProjects}</strong>
+                <span>{client.lastActivity}</span>
+                <div className="client-row-actions">
+                  <button
+                    className="btn btn-white btn-sm"
+                    onClick={() => {
+                      setEditingClient(client.name)
+                      setDraftName(client.name)
+                      setDraftEmail(client.email)
+                    }}
+                  >
+                    Edit
+                  </button>
+                  <button className="btn btn-primary btn-sm" onClick={() => openProject(client.primaryProjectId)}>
+                    Workspace
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {editingClient && (
+            <form
+              className="client-inline-form"
+              onSubmit={(e) => {
+                e.preventDefault()
+                onUpdateClient(editingClient, draftName.trim(), draftEmail.trim())
+                setEditingClient(null)
+              }}
+            >
+              <div className="client-fields">
+                <label className="field-label">
+                  Client name
+                  <input value={draftName} onChange={(e) => setDraftName(e.target.value)} required />
+                </label>
+                <label className="field-label">
+                  Client email
+                  <input type="email" value={draftEmail} onChange={(e) => setDraftEmail(e.target.value)} />
+                </label>
+              </div>
+              <div className="toolbar-actions">
+                <button type="submit" className="btn btn-primary">
+                  Save client
+                </button>
+                <button type="button" className="btn btn-quiet" onClick={() => setEditingClient(null)}>
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+        </section>
+      ) : (
+        <EmptyState
+          title="No clients yet"
+          body="Clients appear here automatically when you create a project from an approved brief."
+          action="Create Brief"
+          onAction={startNewBrief}
+        />
+      )}
+    </>
+  )
+}
+
+function GlobalTimeTrackingPage({
+  projects,
+  selectedProjectId,
+  onSelectProject,
+  getSessionElapsed,
+  onStart,
+  onPause,
+  onStop,
+  onSelectTask,
+  startNewBrief,
+}: {
+  projects: Project[]
+  selectedProjectId: string
+  onSelectProject: (id: string) => void
+  getSessionElapsed: (project?: Project) => number
+  onStart: (project: Project, taskTitle?: string) => void
+  onPause: (project: Project) => void
+  onStop: (project: Project, taskTitle?: string) => void
+  onSelectTask: (projectId: string, taskId: string) => void
+  startNewBrief: () => void
+}) {
+  const project = projects.find((p) => p.id === selectedProjectId) ?? projects[0]
+  if (!project) {
+    return (
+      <>
+        <div className="page-heading">
+          <span className="eyebrow">FREELANCEFLOW · TIME TRACKING</span>
+          <h1>Time Tracking</h1>
+          <p>Log billable hours directly against approved project deliverables.</p>
+        </div>
+        <EmptyState
+          title="No active projects to track"
+          body="Approve a brief to launch a project workspace and start tracking time."
+          action="Create Brief"
+          onAction={startNewBrief}
+        />
+      </>
+    )
+  }
+
+  const sessionSec = getSessionElapsed(project)
+  const totalSec = project.seconds + sessionSec
+  const timerActive = Boolean(project.timerStartedAt)
+  const activeTask = project.tasks.find((t) => t.id === project.activeTaskId) ?? project.tasks[0]
+
+  return (
+    <>
+      <div className="page-heading">
+        <span className="eyebrow">FREELANCEFLOW · TIME TRACKING</span>
+        <h1>Time Tracking</h1>
+        <p>Track focused work across active projects and deliverables.</p>
+      </div>
+
+      <section className="panel timer-panel">
+        <span className="timer-icon">
+          <Icon name="clock" size={23} />
+        </span>
+        <span className="eyebrow">CURRENT TIMER</span>
+        <div className={`timer-display ${timerActive ? 'timer-display-active' : ''}`} aria-live="polite">
+          {formatHms(sessionSec)}
+        </div>
+        <div className="timer-selectors">
+          <label className="field-label">
+            Project
+            <select value={project.id} onChange={(e) => onSelectProject(e.target.value)}>
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field-label">
+            Task / Deliverable
+            <select
+              value={activeTask?.id ?? ''}
+              onChange={(e) => onSelectTask(project.id, e.target.value)}
+            >
+              {project.tasks.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.title}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <span className={`timer-status ${timerActive ? 'timer-running' : ''}`}>
+          <i />
+          {timerActive ? `Tracking: ${activeTask?.title ?? project.name}` : sessionSec > 0 ? 'Paused — resume or stop to log' : 'Ready to track'}
+        </span>
+        <div className="timer-controls-row">
+          <button className="btn btn-primary btn-large" disabled={timerActive} onClick={() => onStart(project, activeTask?.title)}>
+            <Icon name="play" size={16} /> Start
+          </button>
+          <button className="btn btn-white btn-large" disabled={!timerActive} onClick={() => onPause(project)}>
+            <Icon name="pause" size={16} /> Pause
+          </button>
+          <button className="btn btn-stop btn-large" disabled={!timerActive && sessionSec === 0} onClick={() => onStop(project, activeTask?.title)}>
+            <Icon name="stop" size={16} /> Stop
+          </button>
+        </div>
+
+        <div className="timer-metrics-grid">
+          <div className="timer-metric-box">
+            <small>TODAY’S TIME</small>
+            <strong>{formatHoursCompact(9000 + sessionSec)}</strong>
+          </div>
+          <div className="timer-metric-box">
+            <small>THIS WEEK</small>
+            <strong>{formatHoursCompact(totalSec)}</strong>
+          </div>
+          <div className="timer-metric-box">
+            <small>TOTAL PROJECT TIME</small>
+            <strong>{formatHms(totalSec)}</strong>
+          </div>
+        </div>
+      </section>
+
+      {(project.timeEntries?.length ?? 0) > 0 && (
+        <section className="panel workspace-panel time-entries-panel">
+          <div className="panel-heading">
+            <div>
+              <h2>Recent Time Entries</h2>
+              <p>Logged sessions for {project.name}.</p>
+            </div>
+          </div>
+          <div className="time-entry-list">
+            {project.timeEntries?.map((entry) => (
+              <div className="time-entry-row" key={entry.id}>
+                <div>
+                  <strong>{entry.taskTitle}</strong>
+                  <small>{project.name} · {entry.dateLabel}</small>
+                </div>
+                <strong className="time-entry-duration">{formatHoursCompact(entry.durationSeconds)}</strong>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+    </>
+  )
+}
+
+function GlobalInvoicesPage({
+  projects,
+  onCycleStatus,
+  onDeleteInvoice,
+  openInvoiceModal,
+  openProject,
+  startNewBrief,
+}: {
+  projects: Project[]
+  onCycleStatus: (projectId: string, invoiceIdx: number, nextStatus: InvoiceStatus) => void
+  onDeleteInvoice: (projectId: string, invoiceIdx: number) => void
+  openInvoiceModal: (projectId?: string) => void
+  openProject: (projectId: string) => void
+  startNewBrief: () => void
+}) {
+  const allInvoices = projects.flatMap((p) =>
+    p.invoices.map((inv, idx) => ({
+      ...inv,
+      idx,
+      projectId: p.id,
+      projectName: p.name,
+      clientName: p.client,
+    })),
+  )
+
+  const invoiceStatusClass = (status: string) => {
+    if (status === 'Paid') return 'status-confirmed'
+    if (status === 'Overdue') return 'status-overdue'
+    if (status === 'Sent') return 'status-progress'
+    return 'status-draft'
+  }
+
+  return (
+    <>
+      <div className="page-heading heading-row">
+        <div>
+          <span className="eyebrow">FREELANCEFLOW · BILLING</span>
+          <h1>Invoices</h1>
+          <p>Project invoices connected directly to clients and approved milestones.</p>
+        </div>
+        {projects.length > 0 && (
+          <button className="btn btn-primary" onClick={() => openInvoiceModal()}>
+            <Icon name="plus" size={16} /> Create Invoice
+          </button>
+        )}
+      </div>
+
+      {projects.length === 0 ? (
+        <EmptyState
+          title="No projects yet"
+          body="Approve a brief to launch a FreelanceFlow project before creating invoices."
+          action="Create Brief"
+          onAction={startNewBrief}
+        />
+      ) : allInvoices.length ? (
+        <section className="panel workspace-panel">
+          <div className="invoice-table">
+            <div className="invoice-table-head">
+              <span>INVOICE</span>
+              <span>PROJECT &amp; CLIENT</span>
+              <span>AMOUNT</span>
+              <span>DUE DATE</span>
+              <span>STATUS</span>
+              <span />
+            </div>
+            {allInvoices.map((invoice) => (
+              <div className="invoice-row" key={`${invoice.projectId}-${invoice.idx}`}>
+                <span>
+                  <span className="file-type">
+                    <Icon name="invoice" size={15} />
+                  </span>
+                  <span className="invoice-name-stack">
+                    <strong>Invoice {invoice.number || `#INV-00${invoice.idx + 1}`}</strong>
+                    <small>{invoice.name}</small>
+                  </span>
+                </span>
+                <span className="invoice-project-cell">
+                  <button type="button" className="text-button" onClick={() => openProject(invoice.projectId)}>
+                    {invoice.projectName}
+                  </button>
+                  <small>{invoice.clientName}</small>
+                </span>
+                <strong>{formatCurrency(invoice.amount)}</strong>
+                <span>{formatShortDate(invoice.due)}</span>
+                <select
+                  aria-label={`Status for ${invoice.number || invoice.name}`}
+                  className={`status-select ${invoiceStatusClass(invoice.status)}`}
+                  value={invoice.status}
+                  onChange={(e) => onCycleStatus(invoice.projectId, invoice.idx, e.target.value as InvoiceStatus)}
+                >
+                  <option value="Draft">Draft</option>
+                  <option value="Sent">Sent</option>
+                  <option value="Paid">Paid</option>
+                  <option value="Overdue">Overdue</option>
+                </select>
+                <button
+                  className="icon-btn danger"
+                  aria-label={`Delete ${invoice.number || invoice.name}`}
+                  onClick={() => onDeleteInvoice(invoice.projectId, invoice.idx)}
+                >
+                  <Icon name="trash" size={16} />
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : (
+        <EmptyState
+          title="No invoices yet"
+          body="Create an invoice linked to your active FreelanceFlow project."
+          action="Create Invoice"
+          onAction={() => openInvoiceModal()}
+        />
       )}
     </>
   )
@@ -3396,7 +4556,9 @@ function SettingsPage({
   email,
   onEmail,
   theme,
-  toggleTheme,
+  onSelectTheme,
+  onResetDemo,
+  onClearWorkspace,
 }: {
   saved: boolean
   onSave: () => void
@@ -3405,7 +4567,9 @@ function SettingsPage({
   email: string
   onEmail: (value: string) => void
   theme: 'dark' | 'light'
-  toggleTheme: () => void
+  onSelectTheme: (nextTheme: 'dark' | 'light') => void
+  onResetDemo: () => void
+  onClearWorkspace: () => void
 }) {
   const { hash } = useLocation()
   useEffect(() => {
@@ -3414,79 +4578,125 @@ function SettingsPage({
     return () => cancelAnimationFrame(frame)
   }, [hash])
   return (
-    <>
-      <div className="page-heading">
-        <span className="eyebrow">MAKE THIS SPACE YOURS</span>
+    <div className="settings-layout">
+      <div className="page-heading settings-page-heading">
+        <span className="eyebrow">WORKSPACE SETTINGS</span>
         <h1>Settings</h1>
-        <p>Manage your local workspace details, account status and preferences.</p>
+        <p>Manage your workspace profile, account details, appearance, and default preferences.</p>
       </div>
+
       <section className="panel settings-panel" id="profile">
         <div className="panel-heading">
           <div>
-            <h2>Workspace profile</h2>
-            <p>Client defaults used when creating a project in this browser demo.</p>
+            <h2>Workspace Profile</h2>
+            <p>Active workspace identity and default client contact.</p>
           </div>
           <span className="settings-badge">
-            <Icon name="settings" size={15} /> PROFILE
+            <Icon name="settings" size={14} /> PROFILE
           </span>
         </div>
         <div className="settings-profile">
-          <span className="settings-avatar">FF</span>
+          <span className="settings-avatar">{DEMO_ACCOUNT.initials}</span>
           <span>
-            <strong>FreelanceFlow workspace</strong>
-            <small>Local demo profile</small>
+            <strong>{DEMO_ACCOUNT.workspace}</strong>
+            <small>
+              {DEMO_ACCOUNT.name} · {DEMO_ACCOUNT.email}
+            </small>
           </span>
         </div>
-        <label className="field-label">
-          Client name
-          <input value={name} onChange={(event) => onName(event.target.value)} placeholder="Your client" />
-        </label>
-        <label className="field-label">
-          Client email
-          <input type="email" value={email} onChange={(event) => onEmail(event.target.value)} placeholder="client@example.com" />
-        </label>
-        <div className="settings-note">
-          <Icon name="help" size={16} />
-          <span>Briefs and project details are saved locally in this browser. No backend connection is configured.</span>
+        <div className="settings-form-grid">
+          <label className="field-label">
+            Default client name
+            <input value={name} onChange={(event) => onName(event.target.value)} placeholder="Demo Client" />
+          </label>
+          <label className="field-label">
+            Default client email
+            <input type="email" value={email} onChange={(event) => onEmail(event.target.value)} placeholder="client@example.com" />
+          </label>
         </div>
         <div className="settings-save">
-          <span>{saved ? 'Your preferences are saved locally.' : 'Changes save in this browser.'}</span>
-          <button className="btn btn-primary" onClick={onSave}>
+          <span>{saved ? 'Preferences saved.' : 'Customize defaults for new briefs and projects.'}</span>
+          <button className="btn btn-primary btn-compact" onClick={onSave}>
             <Icon name="check" size={15} /> Save preferences
           </button>
         </div>
       </section>
-      <section className="panel settings-panel settings-extra-panel" id="account">
+
+      <div className="settings-two-col">
+        <section className="panel settings-panel" id="account">
+          <div className="panel-heading">
+            <div>
+              <h2>Account</h2>
+              <p>Active Demo Account in this workspace.</p>
+            </div>
+            <span className="status-pill status-confirmed">
+              <span /> Demo Account
+            </span>
+          </div>
+          <div className="account-compact-list">
+            <div>
+              <span>Name</span>
+              <strong>{DEMO_ACCOUNT.name}</strong>
+            </div>
+            <div>
+              <span>Workspace</span>
+              <strong>{DEMO_ACCOUNT.workspace}</strong>
+            </div>
+            <div>
+              <span>Email</span>
+              <strong>{DEMO_ACCOUNT.email}</strong>
+            </div>
+          </div>
+        </section>
+
+        <section className="panel settings-panel" id="appearance">
+          <div className="panel-heading">
+            <div>
+              <h2>Appearance</h2>
+              <p>Choose your preferred theme for BriefFlow.</p>
+            </div>
+          </div>
+          <div className="appearance-toggle-row">
+            <div className="appearance-mode-info">
+              <span className="appearance-mode-icon">
+                <Icon name={theme === 'dark' ? 'moon' : 'sun'} size={17} />
+              </span>
+              <div>
+                <strong>{theme === 'dark' ? 'Dark mode' : 'Light mode'}</strong>
+                <small>Switch between Light and Dark workspace theme</small>
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={theme === 'dark'}
+              aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
+              className={`theme-switch ${theme === 'dark' ? 'is-dark' : ''}`}
+              onClick={() => onSelectTheme(theme === 'dark' ? 'light' : 'dark')}
+            >
+              <span className="theme-switch-thumb" />
+            </button>
+          </div>
+        </section>
+      </div>
+
+      <section className="panel settings-panel settings-prefs-panel" id="preferences">
         <div className="panel-heading">
           <div>
-            <h2>Account access</h2>
-            <p>Authentication status for this frontend.</p>
+            <h2>Preferences</h2>
+            <p>Manage Demo Workspace sample records.</p>
           </div>
-          <span className="status-pill status-draft">
-            <span /> Not connected
-          </span>
         </div>
-        <div className="settings-note">
-          <Icon name="help" size={16} />
-          <span>
-            Sign-in, Google OAuth and secure logout require the project’s authentication provider. This demo does not create or end account sessions.
-          </span>
+        <div className="preferences-actions">
+          <button type="button" className="btn btn-white btn-compact" onClick={onResetDemo}>
+            <Icon name="refresh" size={15} /> Restore Demo Data
+          </button>
+          <button type="button" className="btn btn-danger-outline btn-compact" onClick={onClearWorkspace}>
+            <Icon name="trash" size={15} /> Clear Workspace
+          </button>
         </div>
       </section>
-      <section className="panel settings-panel settings-extra-panel" id="preferences">
-        <div className="panel-heading">
-          <div>
-            <h2>Appearance</h2>
-            <p>Your theme preference is saved in this browser.</p>
-          </div>
-          <ThemeToggle theme={theme} toggleTheme={toggleTheme} />
-        </div>
-        <div className="settings-note">
-          <Icon name={theme === 'dark' ? 'moon' : 'sun'} size={16} />
-          <span>Currently using {theme} mode. Switch any time from the top bar or here.</span>
-        </div>
-      </section>
-    </>
+    </div>
   )
 }
 
