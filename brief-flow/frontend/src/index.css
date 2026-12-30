@@ -2,66 +2,90 @@
 
 :root {
   font-family: 'DM Sans', 'Segoe UI', system-ui, sans-serif;
-  color: #171735;
-  background: #FAFAFD;
+  color: var(--text-primary);
+  background: var(--background);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   font-optical-sizing: auto;
   font-weight: 400;
+  color-scheme: light;
 
-  /* Professional Color System */
-  --purple: #6C4DE6;
-  --purple-deep: #5535C9;
-  --purple-highlight: #8B6FF7;
-  --purple-light: #EDE8FF;
-  --lavender-bg: #F7F5FF;
-  --ink: #171735;
-  --secondary: #66667A;
-  --muted: #8E8EA3;
-  --soft: #8E8EA3;
+  --primary: #D95F59;
+  --primary-rgb: 217, 95, 89;
+  --primary-dark: #8F3438;
+  --primary-dark-rgb: 143, 52, 56;
+  --primary-light: #F4B6A6;
+  --primary-light-rgb: 244, 182, 166;
+  --background: #FAF8F5;
   --surface: #FFFFFF;
   --surface-elevated: #FFFFFF;
-  --canvas: #FAFAFD;
-  --line: #E8E7F0;
+  --secondary-background: #F1E9E1;
+  --text-primary: #202027;
+  --text-secondary: #6B6870;
+  --border: #E5DED7;
 
-  --green: #35B88A;
-  --green-bg: #E8F8F2;
-  --yellow: #E7A93B;
-  --yellow-bg: #FFF7E5;
-  --red: #E05252;
-  --red-bg: #FFF0F0;
+  --success: #4F8D68;
+  --success-rgb: 79, 141, 104;
+  --warning: #C88A35;
+  --error: #B94A48;
+  --success-bg: color-mix(in srgb, var(--success) 12%, var(--surface));
+  --warning-bg: color-mix(in srgb, var(--warning) 12%, var(--surface));
+  --error-bg: color-mix(in srgb, var(--error) 10%, var(--surface));
+
+  --dark-background: #17171C;
+  --dark-surface: #222228;
+  --dark-text: #F7F4EF;
+  --dark-text-secondary: #B8B4AF;
+  --dark-border: #37343A;
+  --dark-primary: #E16A63;
+
+  --purple: var(--primary);
+  --purple-deep: var(--primary-dark);
+  --purple-highlight: var(--primary);
+  --purple-light: var(--secondary-background);
+  --lavender-bg: var(--secondary-background);
+  --ink: var(--text-primary);
+  --secondary: var(--text-secondary);
+  --muted: color-mix(in srgb, var(--text-secondary) 78%, var(--background));
+  --soft: var(--muted);
+  --canvas: var(--background);
+  --line: var(--border);
+  --green: var(--success);
+  --green-bg: var(--success-bg);
+  --yellow: var(--warning);
+  --yellow-bg: var(--warning-bg);
+  --red: var(--error);
+  --red-bg: var(--error-bg);
 
   --card-radius: 16px;
   --card-radius-lg: 20px;
-  --card-shadow: 0 4px 20px rgba(80, 60, 160, 0.08);
-  --card-shadow-strong: 0 12px 36px rgba(80, 60, 160, 0.14);
+  --card-shadow: 0 4px 20px rgba(32, 32, 39, 0.06);
+  --card-shadow-strong: 0 12px 36px rgba(32, 32, 39, 0.12);
   --heading: 'Plus Jakarta Sans', 'DM Sans', sans-serif;
 }
 
 html[data-theme='dark'] {
-  --purple: #8B6FF7;
-  --purple-deep: #6C4DE6;
-  --purple-highlight: #A792FA;
-  --purple-light: rgba(139, 111, 247, 0.16);
-  --lavender-bg: #1E1D34;
-  --ink: #F7F7FF;
-  --secondary: #A9A9BD;
-  --muted: #8E8EA3;
-  --soft: #7E7E98;
-  --surface: #19192A;
-  --surface-elevated: #212136;
-  --canvas: #11111F;
-  --line: #2A2940;
+  color-scheme: dark;
+  --primary: var(--dark-primary);
+  --primary-rgb: 225, 106, 99;
+  --background: var(--dark-background);
+  --surface: var(--dark-surface);
+  --surface-elevated: var(--dark-surface);
+  --secondary-background: color-mix(in srgb, var(--dark-surface) 84%, var(--dark-primary));
+  --text-primary: var(--dark-text);
+  --text-secondary: var(--dark-text-secondary);
+  --border: var(--dark-border);
 
-  --green: #35B88A;
-  --green-bg: rgba(53, 184, 138, 0.15);
-  --yellow: #E7A93B;
-  --yellow-bg: rgba(231, 169, 59, 0.15);
-  --red: #E05252;
-  --red-bg: rgba(224, 82, 82, 0.15);
+  --success-bg: color-mix(in srgb, var(--success) 18%, var(--surface));
+  --warning-bg: color-mix(in srgb, var(--warning) 18%, var(--surface));
+  --error-bg: color-mix(in srgb, var(--error) 18%, var(--surface));
 
+  --purple-light: color-mix(in srgb, var(--primary) 18%, var(--surface));
+  --lavender-bg: color-mix(in srgb, var(--primary) 10%, var(--surface));
+  --muted: #9C9895;
+  --soft: #9C9895;
   --card-shadow: 0 6px 24px rgba(0, 0, 0, 0.28);
   --card-shadow-strong: 0 16px 44px rgba(0, 0, 0, 0.42);
 }
@@ -72,9 +96,9 @@ body { margin: 0; min-width: 320px; min-height: 100vh; color: var(--ink); backgr
 button, input, textarea, select { font: inherit; }
 button { cursor: pointer; }
 button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, summary:focus-visible {
-  outline: 2px solid var(--purple-highlight);
+  outline: 2px solid var(--primary);
   outline-offset: 2px;
 }
 a { color: inherit; }
 #root { min-height: 100vh; }
-::selection { color: #FFFFFF; background: #6C4DE6; }
+::selection { color: #FFFFFF; background: var(--primary-dark); }

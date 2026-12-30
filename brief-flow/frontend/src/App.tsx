@@ -266,7 +266,7 @@ function AppRoutes() {
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
-    document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#11111F' : '#FAFAFD')
+    document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#17171C' : '#FAF8F5')
     try {
       localStorage.setItem(THEME_KEY, theme)
     } catch {
