@@ -9,6 +9,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.routes.brief import router as brief_router
+from app.api.routes.auth import router as auth_router
+from app.api.routes.clients import router as clients_router
+from app.api.routes.projects import router as projects_router
+from app.api.routes.tasks import router as tasks_router
 
 load_dotenv()
 
@@ -57,6 +61,10 @@ def create_app() -> FastAPI:
         return {"status": "ok", "module": "briefready"}
 
     app.include_router(brief_router)
+    app.include_router(auth_router)
+    app.include_router(clients_router)
+    app.include_router(projects_router)
+    app.include_router(tasks_router)
     return app
 
 

@@ -111,7 +111,30 @@ class FakeWorkspaceRepo:
         del self.tables[table][str(record_id)]
 
     def import_brief(self, user: Principal, payload: dict) -> str:
-        raise NotImplementedError
+        project_id = str(uuid4())
+        self.tables["projects"][project_id] = {
+            "id": project_id,
+            "user_id": str(user.user_id),
+            "client_id": payload["_client"],
+            "name": payload["_name"],
+            "description": "Atomic import",
+            "status": "ON_HOLD",
+            "budget": payload["_budget"],
+            "deadline": payload["_deadline"],
+            "shared_with_client": False,
+        }
+        for title in payload["_tasks"]:
+            task_id = str(uuid4())
+            self.tables["tasks"][task_id] = {
+                "id": task_id,
+                "user_id": str(user.user_id),
+                "project_id": project_id,
+                "title": title,
+                "status": "TODO",
+                "priority": "MEDIUM",
+                "client_visible": False,
+            }
+        return project_id
 
     def list_shared(self, table: str, user: Principal) -> list[dict]:
         return []
@@ -169,6 +192,31 @@ class BriefFreelanceFlowIntegrationTests(unittest.TestCase):
             "deliverables": deliverables if deliverables is not None else ["Responsive client portal"],
             "client_questions": ["Who will manage hosting?"],
         }
+        if status == "approved":
+            payload["canonical_brief"] = {
+                "title": "Acme Portal",
+                "original_request": payload["original_request"],
+                "findings": [
+                    {
+                        "id": "r1",
+                        "status": "confirmed",
+                        "category": "scope",
+                        "title": "Responsive client portal",
+                        "description": "Explicitly requested.",
+                        "evidence": {
+                            "quote": "responsive client portal",
+                            "start": payload["original_request"].lower().find("responsive client portal"),
+                            "end": payload["original_request"].lower().find("responsive client portal") + len("responsive client portal"),
+                        },
+                    }
+                ],
+                "deliverables": [
+                    {"id": "d1", "title": "Responsive client portal", "requirement_id": "r1"}
+                ],
+                "questions": [],
+                "method": "rule-based",
+                "notice": "Test fixture.",
+            }
         res = client.post("/api/brief/save", json=payload)
         self.assertEqual(res.status_code, 201, res.text)
         return res.json()["id"]
@@ -202,6 +250,65 @@ class BriefFreelanceFlowIntegrationTests(unittest.TestCase):
 
         duplicate_res = client.post(f"/api/brief/{brief_id}/create-project")
         self.assertEqual(duplicate_res.status_code, 400)
+
+    def test_atomic_import_requires_reviewed_budget_client_and_selection(self) -> None:
+        client = self._build_client()
+        save_res = client.post(
+            "/api/brief/save",
+            json={
+                "title": "Acme Portal",
+                "client_id": str(CLIENT_ID),
+                "status": "approved",
+                "canonical_brief": {
+                    "title": "Acme Portal",
+                    "original_request": "Build a Responsive client portal with a Contact form.",
+                    "findings": [{
+                        "id": "r1",
+                        "status": "confirmed",
+                        "category": "scope",
+                        "title": "Responsive client portal",
+                        "description": "Explicitly requested.",
+                        "evidence": {
+                            "quote": "Responsive client portal",
+                            "start": 8,
+                            "end": 32,
+                        },
+                    }],
+                    "deliverables": [{
+                        "id": "d1",
+                        "title": "Responsive client portal",
+                        "requirement_id": "r1",
+                    }],
+                    "questions": [],
+                    "method": "rule-based",
+                    "notice": "Test fixture.",
+                },
+                "confirmed_requirements": ["Responsive client portal", "Contact form"],
+                "unclear_requirements": [],
+                "missing_decisions": [],
+                "original_request": "Build a Responsive client portal with a Contact form.",
+                "deliverables": ["Responsive client portal"],
+                "client_questions": [],
+            },
+        )
+        self.assertEqual(save_res.status_code, 201, save_res.text)
+        brief_id = save_res.json()["id"]
+        res = client.post(
+            f"/api/brief/{brief_id}/create-project",
+            json={
+                "client_id": str(CLIENT_ID),
+                "budget": 1500,
+                "request_key": str(uuid4()),
+                "selected_deliverable_ids": ["d1"],
+                "edited_scope": "Human-reviewed scope",
+                "deadline": "2027-03-01",
+            },
+        )
+        self.assertEqual(res.status_code, 201, res.text)
+        body = res.json()
+        self.assertEqual(body["tasks_created"], 1)
+        self.assertEqual(body["project"]["status"], "ON_HOLD")
+        self.assertEqual(body["brief_status"], "converted")
 
     def test_2_approved_brief_with_multiple_deliverables_creates_project_and_tasks(self) -> None:
         client = self._build_client()
@@ -295,7 +402,13 @@ class BriefFreelanceFlowIntegrationTests(unittest.TestCase):
         # Foreign client ownership rejected
         res_foreign = client.post(
             f"/api/brief/{brief_id}/create-project",
-            json={"client_id": str(FOREIGN_CLIENT_ID)},
+            json={
+                "client_id": str(FOREIGN_CLIENT_ID),
+                "budget": 500,
+                "request_key": str(uuid4()),
+                "selected_deliverable_ids": ["d1"],
+                "edited_scope": "Human-reviewed scope",
+            },
         )
         self.assertEqual(res_foreign.status_code, 403)
         self.assertEqual(len(self.repo.tables["projects"]), 0)
@@ -375,7 +488,7 @@ class BriefFreelanceFlowIntegrationTests(unittest.TestCase):
                 {"SUPABASE_URL": "https://example.supabase.co", "SUPABASE_PUBLISHABLE_KEY": "pub-key"},
                 clear=False,
             ),
-            patch("app.api.routes.brief.create_supabase_client", return_value=fake_supabase),
+            patch("app.api.dependencies.create_supabase_client", return_value=fake_supabase),
         ):
             # Brief does not exist -> passes auth and hits brief lookup -> 404
             auth_res = client.post(

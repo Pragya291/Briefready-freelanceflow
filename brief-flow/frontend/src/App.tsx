@@ -25,6 +25,10 @@ import {
   type TaskPriority,
   type TaskStatus,
 } from './utils/demoData'
+import { analyzeBrief } from './services/briefService'
+import { api } from './services/api'
+import { resolveWorkspaceState, supabaseAuth } from './services/auth'
+import type { Session } from '@supabase/supabase-js'
 
 const iconPaths: Record<string, ReactNode> = {
   grid: <><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /></>,
@@ -91,43 +95,6 @@ function Icon({ name, size = 18 }: { name: string; size?: number }) {
   )
 }
 
-function makeAnalysis(title: string, category: string, deadline: string, original: string, clientName = 'Demo Client'): Brief {
-  const sentences = original.split(/(?<=[.!?])\s+/).filter(Boolean)
-  const confirmed = sentences.filter((line) => /should|need|want|include|with|have|by friday|by \w+day|responsive|mobile|desktop/i.test(line))
-  const pages = original.match(/\b(homepage|home page|menu|catalog|product catalog|services overview|contact page|contact inquiry form|about page|portfolio|gallery|checkout|product page|blog)\b/gi) ?? []
-  const vague = sentences.filter((line) => /\b(modern|nice|easy|simple|quick|soon|user-friendly|professional|intuitive|clean|smoothly)\b/i.test(line))
-  const unclear = vague.length ? vague : ['Preferred visual direction and reference sites have not been specified yet.']
-  const missing = [
-    'Who will provide final brand copy, logo files, and product photography?',
-    'Is online checkout required in phase one or inquiry-only?',
-    'Which hosting and domain credentials will be used for launch?',
-  ]
-  if (!deadline && /\bfriday\b/i.test(original)) missing[0] = 'Which Friday is the intended delivery date?'
-  return {
-    id: crypto.randomUUID(),
-    title: title.trim() || `${category} Redesign`,
-    clientName: clientName.trim() || 'Demo Client',
-    category,
-    deadline,
-    original,
-    confirmed: confirmed.length ? confirmed : [`Client request captured: ${original}`],
-    unclear,
-    missing,
-    deliverables: [...new Set(pages.map((page) => page[0].toUpperCase() + page.slice(1).toLowerCase()))].concat([
-      'Responsive Layout & Design QA',
-      'Client Review & Handoff',
-    ]),
-    questions: [
-      'Could you share two reference websites whose look and feel match your vision?',
-      'Will your team provide final product images and written copy before kickoff?',
-      'Should contact inquiries route to a specific notification email?',
-    ],
-    status: 'Draft',
-    lifecycle: 'Analyzed',
-    createdAt: new Date().toISOString(),
-  }
-}
-
 function computeCompleteness(brief: Brief): number {
   const positive = brief.confirmed.length + brief.deliverables.length + brief.questions.length
   const gaps = brief.unclear.length + brief.missing.length
@@ -145,11 +112,16 @@ function readStore(): Store {
         projects: Array.isArray(parsed.projects) ? parsed.projects : [],
         activities: Array.isArray(parsed.activities) ? parsed.activities : [],
       }
+
     }
   } catch (error) {
     console.error('Could not load saved BriefFlow workspace data.', error)
   }
   return createInitialDemoStore()
+}
+
+function emptyStore(): Store {
+  return { briefs: [], projects: [], activities: [] }
 }
 
 function readPreferences() {
@@ -210,9 +182,13 @@ function AppRoutes() {
   const location = useLocation()
   const navigate = useNavigate()
   const [demoSession, setDemoSession] = useState<boolean>(readDemoSession)
-  const [store, setStore] = useState<Store>(readStore)
+  const [authSession, setAuthSession] = useState<Session | null>(null)
+  const [authLoading, setAuthLoading] = useState(true)
+  const [workspaceLoading, setWorkspaceLoading] = useState(false)
+  const [store, setStore] = useState<Store>(() => readDemoSession() ? readStore() : emptyStore())
+  const [realClients, setRealClients] = useState<Array<{ id: string; name: string; email?: string }>>([])
   const [theme, setTheme] = useState<'dark' | 'light'>(readTheme)
-  const [activeProjectId, setActiveProjectId] = useState(() => readStore().projects[0]?.id ?? '')
+  const [activeProjectId, setActiveProjectId] = useState(() => '')
   const [mobileOpen, setMobileOpen] = useState(false)
   const [profileOpen, setProfileOpen] = useState(false)
   const [notificationsOpen, setNotificationsOpen] = useState(false)
@@ -247,14 +223,125 @@ function AppRoutes() {
   const setClientEmail = (value: string) => setPreferences((current) => ({ ...current, clientEmail: value }))
   const [settingsSaved, setSettingsSaved] = useState(false)
   const [now, setNow] = useState(() => Date.now())
+  const accountName =
+    (authSession?.user.user_metadata?.display_name as string | undefined) ||
+    authSession?.user.email ||
+    DEMO_ACCOUNT.name
+  const accountEmail = authSession?.user.email || DEMO_ACCOUNT.email
+  const accountWorkspace = authSession ? 'Personal Workspace' : DEMO_ACCOUNT.workspace
+  const accountInitials =
+    accountName
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((part) => part.charAt(0).toUpperCase())
+      .join('') || 'BR'
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(store))
+      if (demoSession) localStorage.setItem(STORAGE_KEY, JSON.stringify(store))
     } catch (error) {
       console.error('Could not save BriefFlow workspace data.', error)
     }
-  }, [store])
+  }, [store, demoSession])
+
+  useEffect(() => {
+    let unsubscribe: (() => void) | undefined
+    let cancelled = false
+    const activateSession = async (session: Session | null) => {
+      if (cancelled) return
+      setAuthSession(session)
+      setAuthLoading(false)
+      if (!session) {
+        if (!demoSession) setStore(emptyStore())
+        setRealClients([])
+        return
+      }
+      setDemoSession(false)
+      try {
+        sessionStorage.removeItem(DEMO_SESSION_KEY)
+      } catch {
+        // ignore storage errors
+      }
+      setWorkspaceLoading(true)
+      try {
+        const [clients, projects, tasks] = await Promise.all([
+          api.listClients(),
+          api.listProjects(),
+          api.listTasks(),
+        ])
+        if (cancelled) return
+        const clientById = new Map(clients.map((client) => [client.id, client]))
+        const mappedProjects: Project[] = projects.map((project) => {
+          const client = clientById.get(project.client_id)
+          const projectTasks = tasks
+            .filter((task) => task.project_id === project.id)
+            .map((task) => ({
+              id: task.id,
+              title: task.title,
+              status:
+                task.status === 'TODO'
+                  ? 'To Do'
+                  : task.status === 'IN_PROGRESS'
+                    ? 'In Progress'
+                    : 'Completed',
+              priority:
+                task.priority === 'HIGH'
+                  ? 'High'
+                  : task.priority === 'LOW'
+                    ? 'Low'
+                    : 'Medium',
+              deadline: task.due_date,
+              sourceDeliverable: task.description,
+            } satisfies Task))
+          return {
+            id: project.id,
+            name: project.name,
+            description: project.description ?? '',
+            deadline: project.deadline ?? '',
+            client: client?.name || 'Client',
+            email: client?.email || '',
+            status:
+              project.status === 'ACTIVE'
+                ? 'On Track'
+                : project.status === 'COMPLETED'
+                  ? 'Completed'
+                  : 'On Hold',
+            budgetTotal: Number(project.budget ?? 0),
+            budgetSpent: 0,
+            tasks: projectTasks,
+            files: [],
+            invoices: [],
+            seconds: 0,
+            timeEntries: [],
+          }
+        })
+        setRealClients(clients.map((client) => ({ id: client.id, name: client.name, email: client.email })))
+        setStore({ briefs: [], projects: mappedProjects, activities: [] })
+        setActiveProjectId(mappedProjects[0]?.id ?? '')
+      } catch (error) {
+        if (!cancelled) {
+          setRealClients([])
+          setStore(emptyStore())
+          setToast(error instanceof Error ? error.message : 'Unable to load workspace data.')
+        }
+      } finally {
+        if (!cancelled) setWorkspaceLoading(false)
+      }
+    }
+
+    supabaseAuth.getSession()
+      .then((session) => activateSession(session))
+      .catch(() => activateSession(null))
+    try {
+      unsubscribe = supabaseAuth.onAuthStateChange((session) => {
+        void activateSession(session)
+      })
+    } catch {
+      setAuthSession(null)
+      setAuthLoading(false)
+    }
+    return () => unsubscribe?.()
+  }, [demoSession])
 
   useEffect(() => {
     try {
@@ -410,24 +497,56 @@ function AppRoutes() {
     navigate(path)
   }
 
-  const analyze = (event: FormEvent) => {
+  const analyze = async (event: FormEvent) => {
     event.preventDefault()
-    if (request.trim().length < 20) {
-      setToast('Add a little more detail to the client request (at least 20 characters).')
+    if (request.trim().length < 3) {
+      setToast('Add a little more detail to the client request (at least 3 characters).')
       return
     }
     setAnalyzing(true)
-    setAnalysisProgress(8)
-    const progressTimer = window.setInterval(() => setAnalysisProgress((current) => Math.min(current + 12, 96)), 200)
-    window.setTimeout(() => {
-      window.clearInterval(progressTimer)
+    setAnalysisProgress(12)
+    const controller = new AbortController()
+    const timeout = window.setTimeout(() => controller.abort(), 35000)
+    try {
+      setAnalysisProgress(35)
+      const analysis = await analyzeBrief(request, controller.signal)
+      setAnalysisProgress(90)
+      const brief: Brief = {
+        id: crypto.randomUUID(),
+        title: title.trim() || 'Project brief',
+        clientName: clientName.trim() || 'Demo Client',
+        category: category || 'General',
+        deadline,
+        original: analysis.original,
+        confirmed: analysis.confirmed,
+        unclear: analysis.unclear,
+        missing: analysis.missing,
+        deliverables: analysis.deliverables,
+        questions: analysis.questions,
+        status: 'Draft',
+        lifecycle: 'Analyzed',
+        createdAt: new Date().toISOString(),
+      }
+      if (authSession) {
+        const saved = await api.saveBrief({
+          title: brief.title,
+          client_name: brief.clientName,
+          status: 'draft',
+          confirmed_requirements: brief.confirmed,
+          unclear_requirements: brief.unclear,
+          missing_decisions: brief.missing,
+          original_request: brief.original,
+          deliverables: brief.deliverables,
+          client_questions: brief.questions,
+        })
+        if (typeof saved.id === 'string') brief.id = saved.id
+      }
       setAnalysisProgress(100)
-      const brief = makeAnalysis(title, category, deadline, request.trim(), clientName)
       const clarifyItem: ActivityItem = {
         id: crypto.randomUUID(),
         kind: 'clarification',
         title: 'AI brief analyzed',
-        detail: `${brief.title} · ${brief.unclear.length} unclear items flagged`,
+        detail: `${brief.title} · ${analysis.analysisMethod === 'rule-based' ? 'deterministic fallback' : 'AI'} · ${brief.unclear.length} unclear items flagged`,
         timeLabel: 'Just now',
       }
       setStore((prev) => ({
@@ -438,9 +557,14 @@ function AppRoutes() {
       setActiveBriefId(brief.id)
       setEditing(false)
       setApprovalStage(null)
+      setToast(analysis.notice)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to analyze the request.'
+      setToast(message)
+    } finally {
+      window.clearTimeout(timeout)
       setAnalyzing(false)
-      setToast('BriefReady AI structured your client request.')
-    }, 1900)
+    }
   }
 
   const startNewBrief = () => {
@@ -453,24 +577,47 @@ function AppRoutes() {
     navigateTo('/create')
   }
 
-  const confirmBrief = () => {
+  const confirmBrief = async () => {
     if (!activeBrief) return
+    if (authSession) {
+      try {
+        await api.updateBrief(activeBrief.id, { status: 'approved' })
+      } catch (error) {
+        setToast(error instanceof Error ? error.message : 'Unable to approve the brief.')
+        return
+      }
+    }
     updateBrief(activeBrief.id, { status: 'Confirmed', lifecycle: 'Approved' })
     recordActivity('approved', 'Brief approved', `${activeBrief.title} · ${activeBrief.clientName || clientName}`)
     setToast('Brief approved. Ready to launch your FreelanceFlow project.')
   }
 
-  const regenerateBrief = () => {
+  const regenerateBrief = async () => {
     if (!activeBrief) return
-    const refreshed = makeAnalysis(activeBrief.title, activeBrief.category, activeBrief.deadline, activeBrief.original, activeBrief.clientName)
-    updateBrief(activeBrief.id, {
-      ...refreshed,
-      id: activeBrief.id,
-      status: activeBrief.status,
-      lifecycle: activeBrief.status === 'Confirmed' ? 'Approved' : 'Reviewed',
-      createdAt: activeBrief.createdAt,
-    })
-    setToast('BriefReady AI refreshed the analysis from your original request.')
+    try {
+      const refreshed = await analyzeBrief(activeBrief.original)
+      if (authSession) {
+        await api.updateBrief(activeBrief.id, {
+          confirmed_requirements: refreshed.confirmed,
+          unclear_requirements: refreshed.unclear,
+          missing_decisions: refreshed.missing,
+          deliverables: refreshed.deliverables,
+          client_questions: refreshed.questions,
+        })
+      }
+      updateBrief(activeBrief.id, {
+        confirmed: refreshed.confirmed,
+        unclear: refreshed.unclear,
+        missing: refreshed.missing,
+        deliverables: refreshed.deliverables,
+        questions: refreshed.questions,
+        status: 'Draft',
+        lifecycle: 'Reviewed',
+      })
+      setToast(`${refreshed.notice} Changed briefs must be reviewed again.`)
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : 'Unable to refresh the analysis.')
+    }
   }
 
   const createProject = (showTransition = true) => {
@@ -752,7 +899,14 @@ function AppRoutes() {
   const toggleTheme = () => setTheme((current) => (current === 'dark' ? 'light' : 'dark'))
 
   const enterDemoSession = () => {
+    if (authSession) {
+      void supabaseAuth.signOut()
+    }
+    setAuthSession(null)
     setDemoSession(true)
+    const demoStore = readStore()
+    setStore(demoStore)
+    setActiveProjectId(demoStore.projects[0]?.id ?? '')
     try {
       sessionStorage.setItem(DEMO_SESSION_KEY, 'active')
     } catch {
@@ -771,8 +925,24 @@ function AppRoutes() {
     navigateTo('/auth?mode=login')
   }
 
+  const exitAuthenticatedSession = async () => {
+    try {
+      await supabaseAuth.signOut()
+    } finally {
+      setAuthSession(null)
+      setDemoSession(false)
+      setStore(emptyStore())
+      setRealClients([])
+      navigateTo('/auth?mode=login')
+    }
+  }
+
   if (route === '/' || route === '/about') return <Landing navigateTo={navigateTo} theme={theme} toggleTheme={toggleTheme} />
+  if (authLoading) {
+    return <main className="auth-page"><p role="status">Checking workspace session...</p></main>
+  }
   if (route === '/auth') {
+    if (authSession) return <Navigate to="/dashboard" replace />
     return (
       <AuthPage
         mode={new URLSearchParams(location.search).get('mode') === 'signup' ? 'signup' : 'login'}
@@ -780,12 +950,21 @@ function AppRoutes() {
         toggleTheme={toggleTheme}
         navigateTo={navigateTo}
         onEnterDemo={enterDemoSession}
+        onAuthenticated={(session) => {
+          const workspace = resolveWorkspaceState(session, demoSession)
+          setAuthSession(session)
+          setDemoSession(workspace.demo)
+          navigateTo('/dashboard')
+        }}
       />
     )
   }
 
-  if (!demoSession) {
+  if (!demoSession && !authSession) {
     return <Navigate to="/auth?mode=login" replace />
+  }
+  if (authSession && workspaceLoading) {
+    return <main className="auth-page"><p role="status">Loading your workspace...</p></main>
   }
 
   const isRouteActive = (path: string) => {
@@ -876,10 +1055,10 @@ function AppRoutes() {
             </button>
           </div>
           <div className="profile-row">
-            <span className="avatar">{DEMO_ACCOUNT.initials}</span>
+            <span className="avatar">{accountInitials}</span>
             <span className="profile-info">
-              <strong>{DEMO_ACCOUNT.name}</strong>
-              <small>{DEMO_ACCOUNT.workspace}</small>
+              <strong>{accountName}</strong>
+              <small>{accountWorkspace}</small>
             </span>
             <button className="icon-btn" title="Settings" aria-label="Open settings" onClick={() => navigateTo('/settings')}>
               <Icon name="settings" size={17} />
@@ -894,7 +1073,7 @@ function AppRoutes() {
             <Icon name="menu" />
           </button>
           <div className="breadcrumb">
-            {DEMO_ACCOUNT.workspace} <Icon name="chevron" size={14} />
+            {accountWorkspace} <Icon name="chevron" size={14} />
             <strong>{pageTitle}</strong>
           </div>
           <div className="topbar-right">
@@ -985,7 +1164,7 @@ function AppRoutes() {
                   setNotificationsOpen(false)
                 }}
               >
-                {DEMO_ACCOUNT.initials}
+                {accountInitials}
                 <Icon name="chevronDown" size={13} />
               </button>
               {profileOpen && (
@@ -993,10 +1172,10 @@ function AppRoutes() {
                   <button className="dropdown-dismiss" aria-label="Close profile menu" onClick={() => setProfileOpen(false)} />
                   <section className="topbar-popover profile-popover">
                     <div className="profile-popover-head">
-                      <span className="top-avatar">{DEMO_ACCOUNT.initials}</span>
+                      <span className="top-avatar">{accountInitials}</span>
                       <span>
-                        <strong>{DEMO_ACCOUNT.name}</strong>
-                        <small>{DEMO_ACCOUNT.email}</small>
+                        <strong>{accountName}</strong>
+                        <small>{accountEmail}</small>
                       </span>
                     </div>
                     <button
@@ -1040,10 +1219,11 @@ function AppRoutes() {
                       className="profile-menu-item logout-menu-item"
                       onClick={() => {
                         setProfileOpen(false)
-                        setLogoutDialog(true)
+                        if (authSession) void exitAuthenticatedSession()
+                        else setLogoutDialog(true)
                       }}
                     >
-                      <Icon name="logout" size={16} /> Exit Demo Workspace
+                      <Icon name="logout" size={16} /> {authSession ? 'Sign Out' : 'Exit Demo Workspace'}
                     </button>
                   </section>
                 </>
@@ -1241,6 +1421,7 @@ function AppRoutes() {
               element={
                 <ClientsPage
                   projects={store.projects}
+                  realClients={realClients}
                   openProject={(projectId) => {
                     setActiveProjectId(projectId)
                     setWorkspaceTab('Client')
@@ -2101,23 +2282,39 @@ function AuthPage({
   toggleTheme,
   navigateTo,
   onEnterDemo,
+  onAuthenticated,
 }: {
   mode: 'login' | 'signup'
   theme: 'dark' | 'light'
   toggleTheme: () => void
   navigateTo: (path: string) => void
   onEnterDemo: () => void
+  onAuthenticated: (session: Session) => void
 }) {
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [message, setMessage] = useState('')
   const [showPassword, setShowPassword] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
   const signup = mode === 'signup'
 
-  const submit = (event: FormEvent) => {
+  const submit = async (event: FormEvent) => {
     event.preventDefault()
-    setMessage('Workspace account sign-in requires a connected authentication provider. Click Try Demo above to open Demo Workspace immediately.')
+    setSubmitting(true)
+    setMessage('')
+    try {
+      if (signup) {
+        await supabaseAuth.signUp(email, password, name)
+        setMessage('Account created. Check your email for verification before signing in.')
+      } else {
+        onAuthenticated(await supabaseAuth.signIn(email, password))
+      }
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Unable to authenticate.')
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   return (
@@ -2343,8 +2540,8 @@ function AuthPage({
               </p>
             )}
 
-            <button type="submit" className="btn btn-primary auth-submit">
-              {signup ? 'Create account' : 'Sign in'} <Icon name="arrow" size={16} />
+            <button type="submit" className="btn btn-primary auth-submit" disabled={submitting}>
+              {submitting ? 'Please wait...' : signup ? 'Create account' : 'Sign in'} <Icon name="arrow" size={16} />
             </button>
 
             {!signup && (
@@ -4488,11 +4685,13 @@ function GlobalTasksPage({
 
 function ClientsPage({
   projects,
+  realClients,
   openProject,
   onUpdateClient,
   startNewBrief,
 }: {
   projects: Project[]
+  realClients: Array<{ id: string; name: string; email?: string }>
   openProject: (projectId: string) => void
   onUpdateClient: (prevClientName: string, newName: string, newEmail: string) => void
   startNewBrief: () => void
@@ -4513,6 +4712,16 @@ function ClientsPage({
         primaryProjectId: string
       }
     >()
+    realClients.forEach((client) => {
+      map.set(client.name, {
+        name: client.name,
+        email: client.email || '',
+        activeProjects: 0,
+        totalProjects: 0,
+        lastActivity: 'No project activity',
+        primaryProjectId: '',
+      })
+    })
     projects.forEach((p) => {
       const existing = map.get(p.client)
       const isCompleted = p.status === 'Completed'
@@ -4531,8 +4740,8 @@ function ClientsPage({
         })
       }
     })
-    return Array.from(map.values())
-  }, [projects])
+    return Array.from(map.values()).filter((client) => client.primaryProjectId || realClients.some((item) => item.name === client.name))
+  }, [projects, realClients])
 
   return (
     <>

@@ -43,7 +43,11 @@ class Brief(BaseModel):
     notice: str
     @model_validator(mode="after")
     def verify_evidence(self):
+        if len(self.original_request) > POLICY.max_request_chars:
+            raise ValueError("Original request exceeds maximum length")
         ids = set()
+        deliverable_ids = set()
+        question_ids = set()
         for f in self.findings:
             if f.id in ids: raise ValueError("Duplicate finding id")
             ids.add(f.id)
@@ -53,8 +57,22 @@ class Brief(BaseModel):
                 raise ValueError("Missing decisions must not pretend evidence")
             if f.evidence:
                 e = f.evidence
-                if e.end <= e.start or self.original_request[e.start:e.end] != e.quote:
+                if (
+                    e.end <= e.start
+                    or e.end > len(self.original_request)
+                    or self.original_request[e.start:e.end] != e.quote
+                ):
                     raise ValueError("Invalid source quotation")
+        for d in self.deliverables:
+            if d.id in deliverable_ids:
+                raise ValueError("Duplicate deliverable id")
+            deliverable_ids.add(d.id)
+        for q in self.questions:
+            if q.id in question_ids:
+                raise ValueError("Duplicate question id")
+            question_ids.add(q.id)
+            if q.finding_id not in ids:
+                raise ValueError("Question references unknown finding")
         confirmed = {f.id for f in self.findings if f.status == "confirmed"}
         if any(d.requirement_id not in confirmed for d in self.deliverables):
             raise ValueError("Deliverable is not confirmed")
@@ -129,6 +147,9 @@ class StructuredBrief(BaseModel):
     original_request: str
     deliverables: list[str] = Field(default_factory=list)
     client_questions: list[str] = Field(default_factory=list)
+    analysis_method: Literal["rule-based", "ai-enhanced"] = "ai-enhanced"
+    notice: str = ""
+    canonical_brief: Brief | None = None
 
     @field_validator("original_request")
     @classmethod
@@ -156,7 +177,7 @@ class BriefSaveRequest(StructuredBrief):
     title: str | None = Field(default=None, max_length=150)
     client_name: str | None = Field(default=None, max_length=150)
     client_id: str | None = Field(default=None, max_length=100)
-    status: BriefStatus = "approved"
+    status: BriefStatus = "draft"
     notes: str | None = Field(default=None, max_length=8000)
 
 
@@ -176,6 +197,7 @@ class BriefUpdateRequest(BaseModel):
     original_request: str | None = None
     deliverables: list[str] | None = None
     client_questions: list[str] | None = None
+    canonical_brief: Brief | None = None
 
     @field_validator(
         "confirmed_requirements",
@@ -210,10 +232,11 @@ class SavedBrief(StructuredBrief):
 
     id: str
     source_brief_id: str
+    owner_id: str | None = None
     title: str
     client_name: str | None = None
     client_id: str | None = None
-    status: BriefStatus = "approved"
+    status: BriefStatus = "draft"
     notes: str | None = None
     created_at: datetime
     updated_at: datetime
@@ -264,12 +287,15 @@ class ProjectCreationRequest(BaseModel):
     description: str | None = Field(default=None, max_length=8000)
     status: ProjectStatus = "ON_HOLD"
     budget: Decimal = Field(
-        default=Decimal("0.00"),
+        default=Decimal("0"),
         ge=0,
         le=Decimal("9999999999.99"),
         max_digits=12,
         decimal_places=2,
     )
+    request_key: UUID | None = None
+    selected_deliverable_ids: list[str] | None = Field(default=None, max_length=100)
+    edited_scope: str | None = Field(default=None, max_length=60000)
     hourly_rate: Decimal | None = Field(
         default=None,
         ge=0,

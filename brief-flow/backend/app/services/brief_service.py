@@ -13,9 +13,13 @@ from uuid import UUID, uuid4
 from pydantic import ValidationError
 
 from app.core.config import POLICY
-from app.core.errors import DomainError, NotFound, ValidationFailed
+from app.core.errors import AccessDenied, DomainError, NotFound, ValidationFailed
 from app.schemas.brief import (
     Brief,
+    Evidence,
+    Finding,
+    Deliverable,
+    Question,
     BriefSaveRequest,
     BriefUpdateRequest,
     CreatedProjectFromBriefResponse,
@@ -26,8 +30,9 @@ from app.schemas.brief import (
     SavedBrief,
     StructuredBrief,
 )
-from app.schemas.resources import ClientCreate, ProjectCreate, TaskCreate
-from app.services.ai_service import AIService
+from app.schemas.resources import ClientCreate, ProjectCreate, TaskCreate, ImportBrief
+from app.services.ai_service import AIService, AIServiceError
+from app.services.analyzer import analyze as analyze_deterministically
 from app.services.workspace import Workspace
 
 
@@ -228,6 +233,70 @@ def _parse_uuid(raw_value: str, *, field_name: str) -> UUID:
         raise ValidationFailed(f"{field_name} must be a valid UUID.") from exc
 
 
+def _canonical_brief(brief: SavedBrief) -> Brief:
+    """Reconstruct a canonical evidence-backed brief from a persisted reviewed brief."""
+    findings: list[Finding] = []
+    for index, requirement in enumerate(brief.confirmed_requirements):
+        start = brief.original_request.casefold().find(requirement.casefold())
+        if start < 0:
+            raise ValidationFailed(
+                f"Confirmed requirement {index + 1} cannot be linked to exact source evidence."
+            )
+        exact_quote = brief.original_request[start:start + len(requirement)]
+        finding_id = f"r{index + 1}"
+        findings.append(
+            Finding(
+                id=finding_id,
+                status="confirmed",
+                category="scope",
+                title=requirement,
+                description="Explicitly requested in the source.",
+                evidence=Evidence(quote=exact_quote, start=start, end=start + len(requirement)),
+            )
+        )
+
+    deliverables: list[Deliverable] = []
+    for index, title in enumerate(brief.deliverables):
+        finding_id = next(
+            (
+                finding.id
+                for finding in findings
+                if title.casefold() in finding.title.casefold()
+                or finding.title.casefold() in title.casefold()
+            ),
+            None,
+        )
+        if finding_id is None:
+            raise ValidationFailed(
+                f"Deliverable {index + 1} cannot be linked to a confirmed finding."
+            )
+        deliverables.append(
+            Deliverable(id=f"d{index + 1}", title=title, requirement_id=finding_id)
+        )
+
+    questions = [
+        Question(
+            id=f"q{index + 1}",
+            text=text,
+            priority="important",
+            finding_id=findings[0].id if findings else "missing-scope",
+        )
+        for index, text in enumerate(brief.client_questions)
+    ]
+    if questions and not findings:
+        raise ValidationFailed("Client questions require an evidence-backed finding.")
+
+    return Brief(
+        title=brief.title,
+        original_request=brief.original_request,
+        findings=findings,
+        deliverables=deliverables,
+        questions=questions,
+        method="ai-enhanced" if brief.analysis_method == "ai-enhanced" else "rule-based",
+        notice=brief.notice or "Human-reviewed brief.",
+    )
+
+
 class BriefService:
     """Coordinates BriefReady AI analysis, brief persistence, and project handoff."""
 
@@ -250,21 +319,67 @@ class BriefService:
             raise ValidationFailed(
                 f"Client request exceeds maximum length of {POLICY.max_request_chars} characters."
             )
-        return await self.ai_service.analyze_request(request_text)
+        try:
+            result = await self.ai_service.analyze_request(request_text)
+            return result.model_copy(
+                update={
+                    "analysis_method": "ai-enhanced",
+                    "notice": "AI analysis was used. Review every finding before approval.",
+                }
+            )
+        except AIServiceError as exc:
+            fallback = analyze_deterministically(request_text)
+            confirmed = [
+                finding.title
+                for finding in fallback.findings
+                if finding.status == "confirmed"
+            ]
+            unclear = [
+                finding.title
+                for finding in fallback.findings
+                if finding.status == "unclear"
+            ]
+            missing = [
+                finding.title
+                for finding in fallback.findings
+                if finding.status == "missing"
+            ]
+            return StructuredBrief(
+                confirmed_requirements=confirmed,
+                unclear_requirements=unclear,
+                missing_decisions=missing,
+                original_request=request_text,
+                deliverables=[deliverable.title for deliverable in fallback.deliverables],
+                client_questions=[question.text for question in fallback.questions],
+                analysis_method="rule-based",
+                notice=(
+                    "AI analysis was unavailable; deterministic rule-based analysis was used. "
+                    f"Reason: {exc.__class__.__name__}. Review every finding before approval."
+                ),
+            )
 
-    def save_brief(self, payload: BriefSaveRequest) -> SavedBrief:
+    def save_brief(self, payload: BriefSaveRequest, *, owner_id: str | None = None) -> SavedBrief:
         """Persist a newly generated or user-edited brief."""
+        if payload.status == "approved":
+            if payload.canonical_brief is None:
+                raise ValidationFailed(
+                    "Approved briefs require evidence-backed canonical review."
+                )
+            if payload.canonical_brief.original_request != payload.original_request:
+                raise ValidationFailed("Canonical brief must preserve the original request.")
         now = datetime.now(timezone.utc)
         brief_id = str(uuid4())
         title = (payload.title or "").strip() or _derive_brief_title(payload)
         saved = SavedBrief(
             id=brief_id,
             source_brief_id=brief_id,
+            owner_id=owner_id,
             title=title,
             client_name=payload.client_name.strip() if payload.client_name else None,
             client_id=payload.client_id.strip() if payload.client_id else None,
             status=payload.status,
             notes=payload.notes.strip() if payload.notes else None,
+            canonical_brief=payload.canonical_brief,
             confirmed_requirements=payload.confirmed_requirements,
             unclear_requirements=payload.unclear_requirements,
             missing_decisions=payload.missing_decisions,
@@ -276,16 +391,25 @@ class BriefService:
         )
         return self.store.save(saved)
 
-    def get_brief(self, brief_id: str) -> SavedBrief:
+    def get_brief(self, brief_id: str, *, owner_id: str | None = None) -> SavedBrief:
         """Retrieve a saved brief by ID."""
         clean_id = (brief_id or "").strip()
         if not clean_id:
             raise ValidationFailed("Brief ID is required.")
-        return self.store.get(clean_id)
+        brief = self.store.get(clean_id)
+        if owner_id is not None and brief.owner_id != owner_id:
+            raise AccessDenied("Brief belongs to another account.")
+        return brief
 
-    def update_brief(self, brief_id: str, payload: BriefUpdateRequest) -> SavedBrief:
+    def update_brief(
+        self,
+        brief_id: str,
+        payload: BriefUpdateRequest,
+        *,
+        owner_id: str | None = None,
+    ) -> SavedBrief:
         """Update an existing brief while preserving its original_request."""
-        existing = self.get_brief(brief_id)
+        existing = self.get_brief(brief_id, owner_id=owner_id)
         if (
             payload.original_request is not None
             and payload.original_request != existing.original_request
@@ -308,6 +432,33 @@ class BriefService:
 
         merged = existing.model_dump()
         merged.update(updates)
+        mutable_fields = {
+            "title",
+            "client_name",
+            "client_id",
+            "notes",
+            "confirmed_requirements",
+            "unclear_requirements",
+            "missing_decisions",
+            "deliverables",
+            "client_questions",
+        }
+        changed_scope = bool(mutable_fields & set(updates))
+        if existing.status == "approved" and changed_scope:
+            merged["status"] = "draft"
+        if "status" in updates and updates["status"] == "approved":
+            canonical = updates.get("canonical_brief") or existing.canonical_brief
+            if canonical is None:
+                raise ValidationFailed(
+                    "Approved briefs require evidence-backed canonical review."
+                )
+            canonical_request = (
+                canonical.original_request
+                if isinstance(canonical, Brief)
+                else canonical.get("original_request")
+            )
+            if canonical_request != existing.original_request:
+                raise ValidationFailed("Canonical brief must preserve the original request.")
         merged["updated_at"] = datetime.now(timezone.utc)
         updated = SavedBrief.model_validate(merged)
         return self.store.update(existing.id, updated)
@@ -316,9 +467,11 @@ class BriefService:
         self,
         brief_id: str,
         options: ProjectPreparationRequest | None = None,
+        *,
+        owner_id: str | None = None,
     ) -> PreparedProjectPayload:
         """Convert an approved BriefReady brief into a FreelanceFlow project payload."""
-        brief = self.get_brief(brief_id)
+        brief = self.get_brief(brief_id, owner_id=owner_id)
         if brief.status == "draft":
             raise ValidationFailed("Brief must be approved before preparing a project.")
 
@@ -414,11 +567,83 @@ class BriefService:
         options: ProjectCreationRequest | None = None,
     ) -> CreatedProjectFromBriefResponse:
         """Create a FreelanceFlow project and tasks from an approved BriefReady brief."""
-        brief = self.get_brief(brief_id)
+        brief = self.get_brief(brief_id, owner_id=str(workspace.user.user_id))
         if brief.status != "approved":
             raise ValidationFailed("Only an approved brief can be used to create a project.")
 
         opts = options or ProjectCreationRequest()
+        atomic_fields = {
+            "client_id",
+            "request_key",
+            "selected_deliverable_ids",
+            "edited_scope",
+        }
+        atomic_supplied = bool(
+            options is not None
+            and atomic_fields.intersection(options.model_fields_set)
+        )
+        atomic_complete = bool(
+            options is not None
+            and options.client_id is not None
+            and options.request_key is not None
+            and options.selected_deliverable_ids
+            and options.edited_scope
+        )
+        if atomic_supplied and not atomic_complete:
+            raise ValidationFailed(
+                "Complete atomic import fields are required: client_id, request_key, "
+                "edited_scope, and at least one selected deliverable."
+            )
+        atomic_options = atomic_complete
+        if atomic_options:
+            if options.budget <= 0:
+                raise ValidationFailed("An explicitly reviewed budget greater than zero is required.")
+            workspace.get_client(options.client_id)
+            canonical = brief.canonical_brief or _canonical_brief(brief)
+            selected = list(dict.fromkeys(options.selected_deliverable_ids))
+            known = {deliverable.id for deliverable in canonical.deliverables}
+            if any(deliverable_id not in known for deliverable_id in selected):
+                raise ValidationFailed("Selected deliverables must reference confirmed findings.")
+            import_payload = ImportBrief(
+                request_key=options.request_key,
+                client_id=options.client_id,
+                project_name=options.project_name or brief.title,
+                budget=options.budget,
+                deadline=options.deadline,
+                reviewed=True,
+                brief=canonical,
+                edited_scope=options.edited_scope,
+                selected_deliverable_ids=selected,
+            )
+            project_id = UUID(workspace.create_from_brief(import_payload)["project_id"])
+            project = workspace.get_project(project_id)
+            tasks = workspace.list_tasks(project_id=project_id)
+            updated_brief = self.update_brief(
+                brief.id,
+                BriefUpdateRequest(status="converted"),
+                owner_id=str(workspace.user.user_id),
+            )
+            return CreatedProjectFromBriefResponse(
+                source_brief_id=updated_brief.source_brief_id,
+                brief_status=updated_brief.status,
+                project=project,
+                tasks=tasks,
+                tasks_created=len(tasks),
+                prepared_payload=PreparedProjectPayload(
+                    project_name=str(project.get("name") or brief.title),
+                    client=brief.client_name,
+                    description=str(project.get("description") or ""),
+                    requirements=list(brief.confirmed_requirements),
+                    deliverables=[canonical.deliverables[int(item[1:]) - 1].title for item in selected],
+                    tasks=[
+                        ProjectTaskDraft(title=str(task.get("title")), status="TODO")
+                        for task in tasks
+                    ],
+                    client_questions=list(brief.client_questions),
+                    source_brief_id=brief.source_brief_id,
+                    status="ON_HOLD",
+                ),
+            )
         prep_request = ProjectPreparationRequest(
             project_name=opts.project_name,
             client=opts.client or opts.client_name,

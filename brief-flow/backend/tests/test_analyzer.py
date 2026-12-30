@@ -51,4 +51,15 @@ class AnalyzerTests(unittest.TestCase):
     def test_invalid_evidence_rejected(self):
         b=analyze("Create a website").model_dump(); f=next(f for f in b["findings"] if f["evidence"]); f["evidence"]["quote"]="fabricated"
         with self.assertRaises(ValueError): Brief.model_validate(b)
+    def test_evidence_end_cannot_exceed_original_request(self):
+        b=analyze("Create a website").model_dump()
+        evidence=next(f["evidence"] for f in b["findings"] if f["evidence"])
+        evidence["end"]=len(b["original_request"])+1
+        with self.assertRaises(ValueError):
+            Brief.model_validate(b)
+    def test_question_must_reference_existing_finding(self):
+        b=analyze("Create a modern website").model_dump()
+        b["questions"][0]["finding_id"]="missing-finding"
+        with self.assertRaises(ValueError):
+            Brief.model_validate(b)
     def test_unstructured_fallback(self): self.assertTrue(self.status("Hello there","scope","missing"))

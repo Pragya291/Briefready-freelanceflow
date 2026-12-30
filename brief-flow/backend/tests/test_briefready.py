@@ -7,11 +7,12 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from app.api.routes.brief import get_brief_service
+from app.api.routes.brief import get_brief_service, get_workspace
 from app.core.config import POLICY
 from app.core.errors import NotFound, ValidationFailed
 from app.main import create_app
@@ -44,6 +45,9 @@ class BriefReadyTests(unittest.TestCase):
     def setUp(self) -> None:
         self.app = create_app()
         self.store = InMemoryBriefStore()
+        self.app.dependency_overrides[get_workspace] = lambda: SimpleNamespace(
+            user=SimpleNamespace(user_id="00000000-0000-0000-0000-000000000001")
+        )
 
     def _client_with_ai_response(self, response: str | Exception) -> TestClient:
         ai_service = AIService(
@@ -198,20 +202,24 @@ class BriefReadyTests(unittest.TestCase):
         for bad in bad_outputs:
             client = self._client_with_ai_response(bad)
             res = client.post("/api/brief/analyze", json={"request": "Website"})
-            self.assertEqual(res.status_code, 502)
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.json()["analysis_method"], "rule-based")
             self.assertNotIn("test-secret-do-not-leak", res.text)
 
     def test_6_ai_failure_timeout_and_missing_key(self) -> None:
-        # Upstream HTTP/provider failure
+        # Transient upstream failures are disclosed and use deterministic analysis.
         client = self._client_with_ai_response(AIProviderError("AI provider returned an error (HTTP 500)."))
         res_err = client.post("/api/brief/analyze", json={"request": "Build a website"})
-        self.assertEqual(res_err.status_code, 502)
+        self.assertEqual(res_err.status_code, 200)
+        self.assertEqual(res_err.json()["analysis_method"], "rule-based")
+        self.assertIn("AI analysis was unavailable", res_err.json()["notice"])
         self.assertNotIn("test-secret-do-not-leak", res_err.text)
 
         # Timeout failure
         client_timeout = self._client_with_ai_response(AITimeoutError("AI analysis request timed out."))
         res_timeout = client_timeout.post("/api/brief/analyze", json={"request": "Build a website"})
-        self.assertEqual(res_timeout.status_code, 504)
+        self.assertEqual(res_timeout.status_code, 200)
+        self.assertEqual(res_timeout.json()["analysis_method"], "rule-based")
 
         # Missing API key
         with patch.dict(os.environ, {"AI_API_KEY": "", "AI_PROVIDER": "openai"}, clear=False):
@@ -222,7 +230,8 @@ class BriefReadyTests(unittest.TestCase):
             self.app.dependency_overrides[get_brief_service] = lambda: no_key_service
             client_no_key = TestClient(self.app, raise_server_exceptions=False)
             res_no_key = client_no_key.post("/api/brief/analyze", json={"request": "Build a website"})
-            self.assertEqual(res_no_key.status_code, 503)
+            self.assertEqual(res_no_key.status_code, 200)
+            self.assertEqual(res_no_key.json()["analysis_method"], "rule-based")
 
     def test_7_8_9_save_retrieve_update_brief(self) -> None:
         client = self._client_with_ai_response("{}")
@@ -263,6 +272,22 @@ class BriefReadyTests(unittest.TestCase):
             f"/api/brief/{brief_id}",
             json={
                 "status": "approved",
+                "canonical_brief": {
+                    "title": "Approved Brief",
+                    "original_request": original,
+                    "findings": [{
+                        "id": "r1",
+                        "status": "confirmed",
+                        "category": "scope",
+                        "title": "Business website",
+                        "description": "Explicitly requested.",
+                        "evidence": {"quote": "business", "start": original.lower().find("business"), "end": original.lower().find("business") + len("business")},
+                    }],
+                    "deliverables": [{"id": "d1", "title": "Business website", "requirement_id": "r1"}],
+                    "questions": [],
+                    "method": "rule-based",
+                    "notice": "Test fixture.",
+                },
                 "confirmed_requirements": [
                     "Business website",
                     "Home, Services, and Contact pages",
@@ -274,18 +299,78 @@ class BriefReadyTests(unittest.TestCase):
                 ],
             },
         )
-        self.assertEqual(update_res.status_code, 200)
+        self.assertEqual(update_res.status_code, 200, update_res.text)
         updated = update_res.json()
         self.assertEqual(updated["status"], "approved")
         self.assertEqual(updated["original_request"], original)
         self.assertEqual(len(updated["deliverables"]), 3)
 
-        # Reject mutating original_request
         tamper_res = client.put(
             f"/api/brief/{brief_id}",
             json={"original_request": "Something completely different"},
         )
         self.assertEqual(tamper_res.status_code, 400)
+
+    def test_private_brief_is_owner_bound(self) -> None:
+        client = self._client_with_ai_response("{}")
+        save_res = client.post(
+            "/api/brief/save",
+            json={
+                "title": "Private Brief",
+                "status": "draft",
+                "confirmed_requirements": ["Contact form"],
+                "unclear_requirements": [],
+                "missing_decisions": [],
+                "original_request": "Build a contact form.",
+                "deliverables": ["Contact form"],
+                "client_questions": [],
+            },
+        )
+        brief_id = save_res.json()["id"]
+        self.app.dependency_overrides[get_workspace] = lambda: SimpleNamespace(
+            user=SimpleNamespace(user_id="00000000-0000-0000-0000-000000000002")
+        )
+        denied = client.get(f"/api/brief/{brief_id}")
+        self.assertEqual(denied.status_code, 403)
+
+    def test_editing_approved_brief_returns_it_to_draft(self) -> None:
+        client = self._client_with_ai_response("{}")
+        save_res = client.post(
+            "/api/brief/save",
+            json={
+                "title": "Approved Brief",
+                "status": "approved",
+                "canonical_brief": {
+                    "title": "Approved Brief",
+                    "original_request": "Build a contact form.",
+                    "findings": [{
+                        "id": "r1",
+                        "status": "confirmed",
+                        "category": "scope",
+                        "title": "Contact form",
+                        "description": "Explicitly requested.",
+                        "evidence": {"quote": "contact form", "start": 8, "end": 20},
+                    }],
+                    "deliverables": [{"id": "d1", "title": "Contact form", "requirement_id": "r1"}],
+                    "questions": [],
+                    "method": "rule-based",
+                    "notice": "Test fixture.",
+                },
+                "confirmed_requirements": ["Contact form"],
+                "unclear_requirements": [],
+                "missing_decisions": [],
+                "original_request": "Build a contact form.",
+                "deliverables": ["Contact form"],
+                "client_questions": [],
+            },
+        )
+        brief_id = save_res.json()["id"]
+        update_res = client.put(
+            f"/api/brief/{brief_id}",
+            json={"confirmed_requirements": ["Contact form", "Email notifications"]},
+        )
+        self.assertEqual(update_res.status_code, 200)
+        self.assertEqual(update_res.json()["status"], "draft")
 
     def test_10_prepare_project_and_handoff(self) -> None:
         client = self._client_with_ai_response("{}")
@@ -310,12 +395,42 @@ class BriefReadyTests(unittest.TestCase):
         self.assertEqual(draft_prep.status_code, 400)
 
         # Approve and prepare
-        client.put(f"/api/brief/{brief_id}", json={"status": "approved"})
+        approval_res = client.put(
+            f"/api/brief/{brief_id}",
+            json={
+                "status": "approved",
+                "canonical_brief": {
+                    "title": "Cafe Website",
+                    "original_request": "Build a website with a menu page for Bean & Co.",
+                    "findings": [{
+                        "id": "r1",
+                        "status": "confirmed",
+                        "category": "scope",
+                        "title": "Website with menu page",
+                        "description": "Explicitly requested.",
+                        "evidence": {
+                            "quote": "website with a menu page",
+                            "start": 8,
+                            "end": 32,
+                        },
+                    }],
+                    "deliverables": [
+                        {"id": "d1", "title": "Responsive website", "requirement_id": "r1"},
+                        {"id": "d2", "title": "Menu page", "requirement_id": "r1"},
+                    ],
+                    "questions": [],
+                    "method": "rule-based",
+                    "notice": "Test fixture.",
+                },
+            },
+        )
+        self.assertEqual(approval_res.status_code, 200, approval_res.text)
+        self.assertEqual(approval_res.json()["status"], "approved")
         prep_res = client.post(
             f"/api/brief/{brief_id}/prepare-project",
             json={"project_name": "Bean & Co Launch", "status": "ON_HOLD"},
         )
-        self.assertEqual(prep_res.status_code, 200)
+        self.assertEqual(prep_res.status_code, 200, prep_res.text)
         project_data = prep_res.json()
         self.assertEqual(project_data["project_name"], "Bean & Co Launch")
         self.assertEqual(project_data["client"], "Bean & Co")

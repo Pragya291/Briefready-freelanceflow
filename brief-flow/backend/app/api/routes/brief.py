@@ -2,16 +2,10 @@
 from __future__ import annotations
 
 from functools import lru_cache
-import os
-from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, HTTPException, status
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from supabase import create_client as create_supabase_client
-
-from app.core.container import from_supabase
 from app.core.errors import AccessDenied, Conflict, NotFound, ValidationFailed
-from app.models.user import Principal
+from app.api.dependencies import get_workspace
 from app.schemas.brief import (
     BriefAnalyzeRequest,
     BriefSaveRequest,
@@ -34,66 +28,10 @@ from app.services.workspace import Workspace
 router = APIRouter(prefix="/api/brief", tags=["BriefReady"])
 
 
-_bearer_scheme = HTTPBearer(auto_error=False)
-
-
 @lru_cache(maxsize=1)
 def get_brief_service() -> BriefService:
     """Dependency provider for BriefService."""
     return BriefService()
-
-
-def get_workspace(
-    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
-) -> Workspace:
-    """Resolve an authenticated FreelanceFlow Workspace from a Supabase Bearer JWT."""
-    if (
-        credentials is None
-        or credentials.scheme.lower() != "bearer"
-        or not credentials.credentials.strip()
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication required to create a FreelanceFlow project.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    token = credentials.credentials.strip()
-    supabase_url = (os.getenv("SUPABASE_URL") or "").strip()
-    supabase_key = (os.getenv("SUPABASE_PUBLISHABLE_KEY") or "").strip()
-    if not supabase_url or not supabase_key:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="FreelanceFlow database service is not configured.",
-        )
-
-    try:
-        client = create_supabase_client(supabase_url, supabase_key)
-        user_response = client.auth.get_user(jwt=token)
-        user = getattr(user_response, "user", None) if user_response is not None else None
-        if user is None or not getattr(user, "id", None):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid or expired authentication token.",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
-        user_id = UUID(str(user.id))
-        client.postgrest.auth(token)
-        role_value = client.rpc("my_role", {}).execute().data
-        if role_value not in ("freelancer", "client"):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="User role could not be verified.",
-            )
-        return from_supabase(client, Principal(user_id=user_id, role=role_value))
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Unable to verify authentication session.",
-            headers={"WWW-Authenticate": "Bearer"},
-        ) from exc
 
 
 def _raise_http_error(exc: Exception) -> None:
@@ -136,10 +74,11 @@ async def analyze_brief(
 def save_brief(
     payload: BriefSaveRequest,
     service: BriefService = Depends(get_brief_service),
+    workspace: Workspace = Depends(get_workspace),
 ) -> SavedBrief:
     """Save a generated or user-edited brief."""
     try:
-        return service.save_brief(payload)
+        return service.save_brief(payload, owner_id=str(workspace.user.user_id))
     except Exception as exc:
         _raise_http_error(exc)
 
@@ -148,10 +87,11 @@ def save_brief(
 def get_brief(
     brief_id: str,
     service: BriefService = Depends(get_brief_service),
+    workspace: Workspace = Depends(get_workspace),
 ) -> SavedBrief:
     """Retrieve a saved brief by ID."""
     try:
-        return service.get_brief(brief_id)
+        return service.get_brief(brief_id, owner_id=str(workspace.user.user_id))
     except Exception as exc:
         _raise_http_error(exc)
 
@@ -161,10 +101,11 @@ def update_brief(
     brief_id: str,
     payload: BriefUpdateRequest,
     service: BriefService = Depends(get_brief_service),
+    workspace: Workspace = Depends(get_workspace),
 ) -> SavedBrief:
     """Update an existing brief while preserving original_request."""
     try:
-        return service.update_brief(brief_id, payload)
+        return service.update_brief(brief_id, payload, owner_id=str(workspace.user.user_id))
     except Exception as exc:
         _raise_http_error(exc)
 
@@ -178,10 +119,11 @@ def prepare_project_from_brief(
     brief_id: str,
     payload: ProjectPreparationRequest | None = Body(default=None),
     service: BriefService = Depends(get_brief_service),
+    workspace: Workspace = Depends(get_workspace),
 ) -> PreparedProjectPayload:
     """Prepare an approved brief for FreelanceFlow project creation without duplicating project CRUD."""
     try:
-        return service.prepare_project_from_brief(brief_id, payload)
+        return service.prepare_project_from_brief(brief_id, payload, owner_id=str(workspace.user.user_id))
     except Exception as exc:
         _raise_http_error(exc)
 
