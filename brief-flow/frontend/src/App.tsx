@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
-import { BrowserRouter, Link, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import './App.css'
 import {
   DEMO_ACCOUNT,
@@ -69,6 +69,8 @@ const iconPaths: Record<string, ReactNode> = {
   refresh: <><path d="M3 12a9 9 0 0 1 15-6.7L21 8" /><path d="M21 3v5h-5" /><path d="M21 12a9 9 0 0 1-15 6.7L3 16" /><path d="M8 16H3v5" /></>,
   shield: <><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><path d="m9 12 2 2 4-4" /></>,
   currency: <><path d="M6 3h12M6 8h12M6 13l8.5 8M6 13h3a4.5 4.5 0 0 0 0-9" /></>,
+  lock: <><rect width="18" height="11" x="3" y="11" rx="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" /></>,
+  rocket: <><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z" /><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z" /><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0" /><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5" /></>,
 }
 
 function Icon({ name, size = 18 }: { name: string; size?: number }) {
@@ -186,6 +188,16 @@ function getProjectHealth(project: Project, currentDate: Date): { status: Projec
   return { status: 'On Track', tone: 'green' }
 }
 
+const DEMO_SESSION_KEY = 'briefflow-demo-session-v1'
+
+function readDemoSession(): boolean {
+  try {
+    return sessionStorage.getItem(DEMO_SESSION_KEY) === 'active'
+  } catch {
+    return false
+  }
+}
+
 function App() {
   return (
     <BrowserRouter>
@@ -197,6 +209,7 @@ function App() {
 function AppRoutes() {
   const location = useLocation()
   const navigate = useNavigate()
+  const [demoSession, setDemoSession] = useState<boolean>(readDemoSession)
   const [store, setStore] = useState<Store>(readStore)
   const [theme, setTheme] = useState<'dark' | 'light'>(readTheme)
   const [activeProjectId, setActiveProjectId] = useState(() => readStore().projects[0]?.id ?? '')
@@ -327,27 +340,6 @@ function AppRoutes() {
     })),
   ]
   const notificationFingerprint = notifications.map((item) => item.id).join('|')
-
-  useEffect(() => {
-    const targets = Array.from(document.querySelectorAll<HTMLElement>('.reveal-on-scroll'))
-    if (!('IntersectionObserver' in window)) {
-      targets.forEach((element) => element.classList.add('is-revealed'))
-      return
-    }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((entry) => {
-          if (entry.isIntersecting) {
-            entry.target.classList.add('is-revealed')
-            observer.unobserve(entry.target)
-          }
-        })
-      },
-      { threshold: 0.08 },
-    )
-    targets.forEach((element) => observer.observe(element))
-    return () => observer.disconnect()
-  }, [route])
 
   useEffect(() => {
     const dismissOverlays = (event: KeyboardEvent) => {
@@ -759,6 +751,26 @@ function AppRoutes() {
 
   const toggleTheme = () => setTheme((current) => (current === 'dark' ? 'light' : 'dark'))
 
+  const enterDemoSession = () => {
+    setDemoSession(true)
+    try {
+      sessionStorage.setItem(DEMO_SESSION_KEY, 'active')
+    } catch {
+      // ignore storage errors
+    }
+    navigateTo('/dashboard')
+  }
+
+  const exitDemoSession = () => {
+    setDemoSession(false)
+    try {
+      sessionStorage.removeItem(DEMO_SESSION_KEY)
+    } catch {
+      // ignore storage errors
+    }
+    navigateTo('/auth?mode=login')
+  }
+
   if (route === '/' || route === '/about') return <Landing navigateTo={navigateTo} theme={theme} toggleTheme={toggleTheme} />
   if (route === '/auth') {
     return (
@@ -767,8 +779,13 @@ function AppRoutes() {
         theme={theme}
         toggleTheme={toggleTheme}
         navigateTo={navigateTo}
+        onEnterDemo={enterDemoSession}
       />
     )
+  }
+
+  if (!demoSession) {
+    return <Navigate to="/auth?mode=login" replace />
   }
 
   const isRouteActive = (path: string) => {
@@ -853,9 +870,9 @@ function AppRoutes() {
             </div>
             <button
               className="help-link"
-              onClick={() => setToast('Workflow: Request → BriefReady AI → Review & Approve → FreelanceFlow Project.')}
+              onClick={() => navigateTo('/')}
             >
-              View workflow <Icon name="arrow" size={14} />
+              Product overview <Icon name="arrow" size={14} />
             </button>
           </div>
           <div className="profile-row">
@@ -1013,10 +1030,10 @@ function AppRoutes() {
                       className="profile-menu-item"
                       onClick={() => {
                         setProfileOpen(false)
-                        setToast('Workflow: Create Brief → Review & Approve → Launch FreelanceFlow Project.')
+                        navigateTo('/')
                       }}
                     >
-                      <Icon name="help" size={16} /> Workflow Guide
+                      <Icon name="spark" size={16} /> Product Info Page
                     </button>
                     <div className="popover-divider" />
                     <button
@@ -1464,7 +1481,7 @@ function AppRoutes() {
                 className="btn btn-primary"
                 onClick={() => {
                   setLogoutDialog(false)
-                  navigateTo('/auth?mode=login')
+                  exitDemoSession()
                 }}
               >
                 Return to Sign In
@@ -1525,12 +1542,12 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
               Home
             </a>
             <a href="#how-it-works" className={activeNav === 'how' ? 'is-active' : ''} onClick={() => setActiveNav('how')}>
-              Workflow
+              How It Works
             </a>
-            <a href="#features" className={activeNav === 'features' ? 'is-active' : ''} onClick={() => setActiveNav('features')}>
-              BriefReady AI
+            <a href="#briefready" className={activeNav === 'briefready' ? 'is-active' : ''} onClick={() => setActiveNav('briefready')}>
+              BriefReady
             </a>
-            <a href="#about" className={activeNav === 'about' ? 'is-active' : ''} onClick={() => setActiveNav('about')}>
+            <a href="#freelanceflow" className={activeNav === 'freelanceflow' ? 'is-active' : ''} onClick={() => setActiveNav('freelanceflow')}>
               FreelanceFlow
             </a>
           </nav>
@@ -1539,7 +1556,7 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
             <button className="btn btn-quiet landing-login" onClick={() => navigateTo('/auth?mode=login')}>
               Log in
             </button>
-            <button className="btn btn-primary" onClick={() => navigateTo('/dashboard')}>
+            <button className="btn btn-primary" onClick={() => navigateTo('/auth?mode=login')}>
               Open Demo Workspace <Icon name="arrow" size={15} />
             </button>
           </div>
@@ -1557,32 +1574,33 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
             BRIEFFLOW · AI-POWERED REQUIREMENT INTELLIGENCE
           </span>
           <h1>
-            From Client Request to <span>Project Execution.</span>
+            From vague client request to <span>managed project.</span>
           </h1>
           <p>
-            <strong>BriefReady</strong> turns unclear client messages into structured, approved briefs — then <strong>FreelanceFlow</strong> launches your project with tasks, timeline, clients, time tracking, and invoices in one unified workspace.
+            BriefReady turns unclear client requests into structured, approval-ready briefs. Once approved, FreelanceFlow turns them into tasks, timelines, time tracking, and invoices.
           </p>
           <div className="hero-buttons">
-            <button className="btn btn-primary btn-large" onClick={() => navigateTo('/dashboard')}>
-              Continue with Demo Account <Icon name="arrow" size={17} />
+            <button className="btn btn-primary btn-large" onClick={() => navigateTo('/auth?mode=login')}>
+              Explore Demo Workspace <Icon name="arrow" size={17} />
             </button>
             <a className="btn btn-white btn-large" href="#how-it-works">
-              <Icon name="play" size={14} /> See full workflow
+              See How It Works <Icon name="arrow" size={16} />
             </a>
           </div>
-          <div className="hero-proof">
-            <span className="proof-avatars">
-              <i>BR</i>
-              <i>FF</i>
-              <i>BF</i>
-            </span>
-            <span>BriefReady (AI requirement intelligence) + FreelanceFlow (project execution).</span>
+          <div className="hero-flow-strip" aria-label="BriefFlow core workflow">
+            <span>Client Request</span>
+            <span className="flow-sep">→</span>
+            <span className="flow-tag-ai">BriefReady AI</span>
+            <span className="flow-sep">→</span>
+            <span>Approved Brief</span>
+            <span className="flow-sep">→</span>
+            <span>FreelanceFlow</span>
           </div>
         </div>
 
         <div className="hero-art">
           <div className="art-glow" aria-hidden="true" />
-          <div className="preview-window">
+          <div className="preview-window preview-window-lg">
             <div className="preview-top">
               <span className="preview-title">
                 <span className="preview-ai-badge">
@@ -1593,36 +1611,45 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
               <span className="preview-live">Approved Brief</span>
             </div>
             <div className="preview-body">
+              <div className="preview-stage-trail" aria-label="Product progression">
+                <span className="stage-chip is-ai">BriefReady AI</span>
+                <span>↓</span>
+                <span className="stage-chip">Approved Brief</span>
+                <span>↓</span>
+                <span className="stage-chip is-flow">FreelanceFlow</span>
+              </div>
+
               <div className="preview-project">
                 <span className="preview-icon">
                   <Icon name="folder" size={18} />
                 </span>
                 <div>
-                  <small className="preview-kicker">PROJECT WORKSPACE</small>
+                  <small className="preview-kicker">PROJECT EXECUTION</small>
                   <strong>Website Redesign · Demo Client</strong>
                 </div>
-                <span className="status-pill status-confirmed">On Track</span>
+                <span className="status-pill status-confirmed">Approved Brief</span>
               </div>
+
               <div className="preview-divider" />
-              <span className="preview-label">STRUCTURED BRIEF TO PROJECT</span>
               <div className="preview-requirement">
                 <span className="mini-check">
                   <Icon name="check" size={12} />
                 </span>
-                <span>8 / 10 project tasks completed</span>
-              </div>
-              <div className="preview-requirement">
-                <span className="mini-check">
-                  <Icon name="check" size={12} />
-                </span>
-                <span>18h tracked · Budget ₹32k / ₹45k</span>
+                <span>Requirements confirmed</span>
               </div>
               <div className="preview-requirement preview-question">
                 <span className="mini-warning">
                   <Icon name="alert" size={12} />
                 </span>
-                <span>2 unclear requirements flagged pre-kickoff</span>
+                <span>2 unclear requirements</span>
               </div>
+              <div className="preview-requirement">
+                <span className="mini-check">
+                  <Icon name="check" size={12} />
+                </span>
+                <span>8 deliverables</span>
+              </div>
+
               <div className="preview-completeness">
                 <div className="preview-footer">
                   <span>Project Progress</span>
@@ -1632,45 +1659,47 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
                   <i style={{ width: '80%' }} />
                 </div>
               </div>
+
               <div className="preview-questions-pill">
-                <Icon name="invoice" size={13} />
-                <span>Invoice #INV-001</span>
-                <strong>₹45,000 · Sent</strong>
+                <Icon name="bolt" size={13} />
+                <span>FreelanceFlow Active</span>
+                <strong>Tasks · Timeline · Time · Invoices</strong>
               </div>
             </div>
-          </div>
-          <div className="floating-note">
-            <span className="float-icon">
-              <Icon name="check" size={16} />
-            </span>
-            <span>
-              <strong>FreelanceFlow Active</strong>
-              <small>Tasks · Timeline · Time · Invoices</small>
-            </span>
           </div>
         </div>
       </section>
 
-      <section className="landing-trust reveal-on-scroll">
-        <span>ONE CONNECTED SYSTEM: BRIEFREADY + FREELANCEFLOW</span>
-        <div>
-          <span>
-            <Icon name="spark" size={16} /> BriefReady AI requirement analysis
-          </span>
-          <span>
-            <Icon name="alert" size={16} /> Unclear scope &amp; missing decisions flagged
-          </span>
-          <span>
-            <Icon name="bolt" size={16} /> FreelanceFlow tasks, time &amp; invoicing
-          </span>
+      <section className="landing-why reveal-on-scroll" aria-labelledby="why-briefflow-heading">
+        <div className="section-heading">
+          <span className="eyebrow">WHY BRIEFFLOW?</span>
+          <h2 id="why-briefflow-heading">One workspace. From clarity to execution.</h2>
+        </div>
+        <div className="why-grid">
+          {[
+            ['01 — Understand', 'AI Requirement Analysis', 'Turn vague client messages into structured requirements.', 'spark'],
+            ['02 — Clarify', 'Find What’s Missing', 'Separate confirmed facts from unclear wording and missing decisions.', 'alert'],
+            ['03 — Execute', 'Launch the Project', 'Turn the approved brief into a FreelanceFlow workspace.', 'folder'],
+          ].map(([kicker, heading, body, icon], index) => (
+            <article className={`why-card reveal-on-scroll stagger-${index + 1}`} key={kicker}>
+              <div className="why-card-top">
+                <span className="why-kicker">{kicker}</span>
+                <span className="step-icon">
+                  <Icon name={icon} size={17} />
+                </span>
+              </div>
+              <h3>{heading}</h3>
+              <p>{body}</p>
+            </article>
+          ))}
         </div>
       </section>
 
       <section className="landing-how reveal-on-scroll" id="how-it-works">
         <div className="section-heading">
-          <span className="eyebrow">THE COMPLETE BRIEFFLOW WORKFLOW</span>
+          <span className="eyebrow">THE COMPLETE WORKFLOW</span>
           <h2>Brief clarity meets project execution.</h2>
-          <p>Start with an unstructured client message in BriefReady and carry every approved deliverable straight into FreelanceFlow.</p>
+          <p>Start with an unstructured client message and carry every approved deliverable straight into FreelanceFlow.</p>
           <div className="workflow-chain" aria-label="BriefFlow workflow">
             <span className="workflow-chip">Client Request</span>
             <Icon name="arrow" size={14} />
@@ -1687,8 +1716,8 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
           <div className="steps-connector" aria-hidden="true" />
           {[
             ['01', 'BriefReady AI Analysis', 'Paste any client request. BriefReady separates confirmed facts, unclear wording, missing decisions, and client questions.', 'spark'],
-            ['02', 'Review & Approve Brief', 'Refine deliverables with your client, resolve ambiguities before kickoff, and approve the final scope.', 'check'],
-            ['03', 'Execute in FreelanceFlow', 'Launch a full project workspace automatically populated with tasks, timeline milestones, client info, time tracking, and invoices.', 'folder'],
+            ['02', 'Review & Approve Brief', 'Refine deliverables, resolve ambiguities, and approve the final scope.', 'check'],
+            ['03', 'Execute in FreelanceFlow', 'Launch a full project workspace with tasks, timelines, client information, time tracking, and invoices.', 'folder'],
           ].map(([number, heading, body, icon], index) => (
             <article className={`step-card reveal-on-scroll stagger-${index + 1}`} key={number}>
               <div className="step-card-top">
@@ -1704,13 +1733,103 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
         </div>
       </section>
 
-      <section className="landing-ai-showcase reveal-on-scroll" id="features">
+      <section className="landing-compare reveal-on-scroll" aria-labelledby="compare-heading">
+        <div className="section-heading">
+          <span className="eyebrow">BEFORE &amp; AFTER BRIEFFLOW</span>
+          <h2 id="compare-heading">From ambiguity to clarity.</h2>
+          <p>See how BriefReady structures raw client messages before a single task begins.</p>
+        </div>
+        <div className="compare-grid">
+          <article className="compare-card compare-before">
+            <div className="compare-head">
+              <span className="compare-badge badge-before">BEFORE</span>
+              <small>Unstructured Client Message</small>
+            </div>
+            <blockquote className="compare-quote">
+              “I need a modern website for my business. Maybe 5 pages, online ordering and a contact form. We can discuss the rest later.”
+            </blockquote>
+            <ul className="compare-warnings">
+              <li>
+                <span className="mini-warning">
+                  <Icon name="alert" size={12} />
+                </span>
+                Unclear scope
+              </li>
+              <li>
+                <span className="mini-warning">
+                  <Icon name="alert" size={12} />
+                </span>
+                Missing decisions
+              </li>
+              <li>
+                <span className="mini-warning">
+                  <Icon name="alert" size={12} />
+                </span>
+                No structured deliverables
+              </li>
+            </ul>
+          </article>
+
+          <article className="compare-card compare-after">
+            <div className="compare-head">
+              <span className="compare-badge badge-after">AFTER · BRIEFREADY AI</span>
+              <small>Structured Requirement Intelligence</small>
+            </div>
+            <ul className="compare-results">
+              <li className="res-green">
+                <span className="list-check">
+                  <Icon name="check" size={12} />
+                </span>
+                <strong>Confirmed Requirements</strong>
+                <span>Explicit client scope only</span>
+              </li>
+              <li className="res-yellow">
+                <span className="list-question">
+                  <Icon name="alert" size={12} />
+                </span>
+                <strong>Unclear Requirements</strong>
+                <span>Ambiguous wording flagged</span>
+              </li>
+              <li className="res-red">
+                <span className="list-missing">
+                  <Icon name="close" size={11} />
+                </span>
+                <strong>Missing Decisions</strong>
+                <span>Requires client input</span>
+              </li>
+              <li className="res-green">
+                <span className="list-check">
+                  <Icon name="check" size={12} />
+                </span>
+                <strong>Deliverables</strong>
+                <span>Ready for FreelanceFlow tasks</span>
+              </li>
+              <li className="res-purple">
+                <span className="list-ai">
+                  <Icon name="message" size={12} />
+                </span>
+                <strong>Client Questions</strong>
+                <span>Targeted clarification prompts</span>
+              </li>
+              <li className="res-green">
+                <span className="list-check">
+                  <Icon name="check" size={12} />
+                </span>
+                <strong>Approval-ready Brief</strong>
+                <span>Source of truth before kickoff</span>
+              </li>
+            </ul>
+          </article>
+        </div>
+      </section>
+
+      <section className="landing-ai-showcase reveal-on-scroll" id="briefready">
         <div className="section-heading">
           <span className="eyebrow">BRIEFREADY REQUIREMENT INTELLIGENCE</span>
           <h2>
             No Assumptions. <span>Complete Clarity.</span>
           </h2>
-          <p>BriefReady distinguishes confirmed client facts from ambiguous items and missing decisions before work begins.</p>
+          <p>BriefReady distinguishes confirmed client facts from ambiguous requests and missing decisions before work begins.</p>
         </div>
 
         <div className="ai-showcase-card">
@@ -1727,8 +1846,8 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
             <div className="ai-showcase-score-box">
               <CircularScore score={92} size={68} stroke={6} />
               <div>
-                <strong>92% Complete</strong>
-                <small>Ready for Project</small>
+                <strong>Brief completeness</strong>
+                <small>Ready for Review</small>
               </div>
             </div>
           </div>
@@ -1793,20 +1912,104 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
               </div>
             </div>
           </div>
-
-          <div className="ai-question-banner">
-            <span className="ai-q-icon">
-              <Icon name="message" size={16} />
-            </span>
-            <div>
-              <small>NEXT STEP IN BRIEFFLOW</small>
-              <strong>“Approve brief to generate your FreelanceFlow project, tasks, and timeline.”</strong>
-            </div>
-            <button className="btn btn-primary" onClick={() => navigateTo('/dashboard')}>
-              Open Demo Workspace <Icon name="arrow" size={15} />
-            </button>
-          </div>
         </div>
+      </section>
+
+      <section className="landing-transition-section reveal-on-scroll" id="freelanceflow">
+        <div className="section-heading">
+          <span className="eyebrow">FROM BRIEF TO EXECUTION</span>
+          <h2>An approved brief becomes the source of truth for execution.</h2>
+          <p>Approve scope in BriefReady and launch directly into FreelanceFlow with tasks, timeline, client details, time tracking, and invoicing.</p>
+        </div>
+
+        <div className="transition-bridge">
+          <article className="transition-card transition-brief">
+            <span className="eyebrow">APPROVED BRIEF</span>
+            <h3>Website Redesign</h3>
+            <ul>
+              <li>
+                <Icon name="check" size={15} /> 8 Deliverables
+              </li>
+              <li>
+                <Icon name="check" size={15} /> Client Questions Resolved
+              </li>
+              <li>
+                <Icon name="check" size={15} /> Scope Approved
+              </li>
+            </ul>
+            <button className="btn btn-primary" onClick={() => navigateTo('/auth?mode=login')}>
+              Create Project <Icon name="arrow" size={15} />
+            </button>
+          </article>
+
+          <div className="transition-arrow" aria-hidden="true">
+            <span>
+              <Icon name="arrow" size={20} />
+            </span>
+          </div>
+
+          <article className="transition-card transition-flow">
+            <span className="eyebrow">FREELANCEFLOW</span>
+            <h3>Website Redesign Project</h3>
+            <div className="transition-modules">
+              <span>
+                <Icon name="tasks" size={15} /> 8 Tasks
+              </span>
+              <span>
+                <Icon name="calendar" size={15} /> Timeline
+              </span>
+              <span>
+                <Icon name="users" size={15} /> Client
+              </span>
+              <span>
+                <Icon name="clock" size={15} /> Time Tracking
+              </span>
+              <span>
+                <Icon name="invoice" size={15} /> Invoice
+              </span>
+            </div>
+          </article>
+        </div>
+
+        <article className="freelanceflow-preview-card">
+          <div className="ff-preview-head">
+            <div>
+              <span className="eyebrow">FREELANCEFLOW PREVIEW</span>
+              <h3>Website Redesign</h3>
+              <p>Demo Client</p>
+            </div>
+            <div className="ff-preview-progress">
+              <div className="ff-progress-label">
+                <span>Project Progress</span>
+                <strong>80%</strong>
+              </div>
+              <div className="progress-track">
+                <i style={{ width: '80%' }} />
+              </div>
+            </div>
+          </div>
+
+          <div className="ff-metrics-grid">
+            <div className="ff-metric">
+              <span>Tasks</span>
+              <strong>8 / 10</strong>
+            </div>
+            <div className="ff-metric">
+              <span>Timeline</span>
+              <strong className="ff-status-green">
+                <span className="status-dot-green" /> On Track
+              </strong>
+            </div>
+            <div className="ff-metric">
+              <span>Time Tracked</span>
+              <strong>18h</strong>
+            </div>
+            <div className="ff-metric">
+              <span>Invoice</span>
+              <strong>₹45,000</strong>
+            </div>
+          </div>
+        </article>
       </section>
 
       <section className="landing-cta reveal-on-scroll" id="about">
@@ -1815,10 +2018,10 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
         <div className="cta-spark">
           <Icon name="spark" size={20} />
         </div>
-        <h2>BriefReady + FreelanceFlow in one workspace.</h2>
-        <p>Explore the full end-to-end flow with Demo Workspace — from client request to tracked hours and invoices.</p>
-        <button className="btn btn-white btn-large" onClick={() => navigateTo('/dashboard')}>
-          Continue with Demo Account <Icon name="arrow" size={17} />
+        <h2>From client request to project execution. All in one workspace.</h2>
+        <p>Explore BriefFlow with the Demo Workspace and experience the complete BriefReady → FreelanceFlow workflow.</p>
+        <button className="btn btn-white btn-large" onClick={() => navigateTo('/auth?mode=login')}>
+          Explore Demo Workspace <Icon name="arrow" size={17} />
         </button>
       </section>
 
@@ -1834,23 +2037,19 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
                 <small>AI Requirement Intelligence</small>
               </span>
             </Link>
-            <p>BriefReady AI requirement intelligence + FreelanceFlow project execution.</p>
           </div>
           <nav aria-label="Footer navigation">
             <a href="#top">Home</a>
-            <a href="#how-it-works">Workflow</a>
-            <a href="#features">BriefReady</a>
-            <a href="#about">FreelanceFlow</a>
+            <a href="#how-it-works">How It Works</a>
+            <a href="#briefready">BriefReady</a>
+            <a href="#freelanceflow">FreelanceFlow</a>
           </nav>
-          <button className="btn btn-primary" onClick={() => navigateTo('/dashboard')}>
+          <button className="btn btn-primary" onClick={() => navigateTo('/auth?mode=login')}>
             Open Demo Workspace <Icon name="arrow" size={14} />
           </button>
         </div>
         <div className="footer-bottom">
           <small>© 2026 BriefFlow · BriefReady + FreelanceFlow</small>
-          <button className="text-button" onClick={() => navigateTo('/auth?mode=login')}>
-            Sign in <Icon name="arrow" size={14} />
-          </button>
         </div>
       </footer>
     </div>
@@ -1901,23 +2100,24 @@ function AuthPage({
   theme,
   toggleTheme,
   navigateTo,
+  onEnterDemo,
 }: {
   mode: 'login' | 'signup'
   theme: 'dark' | 'light'
   toggleTheme: () => void
   navigateTo: (path: string) => void
+  onEnterDemo: () => void
 }) {
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [message, setMessage] = useState('')
   const [showPassword, setShowPassword] = useState(false)
-  const [rememberMe, setRememberMe] = useState(false)
   const signup = mode === 'signup'
 
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    setMessage('Workspace account sign-in requires a connected workspace session. Use Continue with Demo Account below to explore BriefFlow immediately.')
+    setMessage('Workspace account sign-in requires a connected authentication provider. Click Try Demo above to open Demo Workspace immediately.')
   }
 
   return (
@@ -1934,32 +2134,144 @@ function AuthPage({
         </Link>
         <ThemeToggle theme={theme} toggleTheme={toggleTheme} />
       </header>
+
       <div className="auth-layout">
-        <section className="auth-card">
-          <div className="auth-card-top">
-            <div className="auth-heading">
-              <span className="eyebrow">{signup ? 'START WITH BRIEFFLOW' : 'WELCOME BACK'}</span>
-              <h1>{signup ? 'Create your account' : 'Sign in to BriefFlow'}</h1>
-              <p>{signup ? 'Unite BriefReady AI briefs and FreelanceFlow project execution.' : 'Access your briefs, projects, tasks, and invoices.'}</p>
+        <section className="auth-showcase" aria-label="BriefFlow product showcase">
+          <div className="auth-showcase-glow" aria-hidden="true" />
+          <div className="auth-showcase-grid">
+            <div className="auth-showcase-copy">
+              <span className="showcase-pill">
+                <Icon name="spark" size={13} /> Your AI Workspace
+              </span>
+              <h1>
+                Work Smarter.
+                <br />
+                <span>Deliver Faster.</span>
+              </h1>
+              <p>
+                From client messages to project delivery — BriefFlow brings everything together in one powerful workspace.
+              </p>
+
+              <ul className="showcase-features">
+                <li>
+                  <span className="showcase-feat-icon">
+                    <Icon name="spark" size={13} />
+                  </span>
+                  <span>AI requirement analysis</span>
+                </li>
+                <li>
+                  <span className="showcase-feat-icon">
+                    <Icon name="check" size={13} />
+                  </span>
+                  <span>Approved brief → project</span>
+                </li>
+                <li>
+                  <span className="showcase-feat-icon">
+                    <Icon name="clock" size={13} />
+                  </span>
+                  <span>Tasks, time &amp; invoices</span>
+                </li>
+              </ul>
+
+              <button type="button" className="btn showcase-cta" onClick={onEnterDemo}>
+                <Icon name="play" size={13} /> Explore Demo Workspace <Icon name="arrow" size={15} />
+              </button>
             </div>
-            <button className="auth-mode-link" onClick={() => navigateTo(signup ? '/auth?mode=login' : '/auth?mode=signup')}>
-              {signup ? 'Sign in' : 'Create account'} <Icon name="arrow" size={14} />
-            </button>
+
+            <div className="auth-showcase-visual" aria-hidden="true">
+              <div className="showcase-float-badge badge-top">
+                <span className="float-dot-green" />
+                <span>Project On Track</span>
+              </div>
+
+              <div className="showcase-mock-card">
+                <div className="mock-card-head">
+                  <span className="mock-card-brand">
+                    <Icon name="spark" size={12} /> BriefFlow Workspace
+                  </span>
+                  <span className="mock-card-pct">80%</span>
+                </div>
+                <strong>Website Redesign</strong>
+                <small className="mock-card-sub">Demo Client · BriefReady AI → FreelanceFlow</small>
+                <div className="mock-progress-track">
+                  <i style={{ width: '80%' }} />
+                </div>
+                <ul className="mock-card-list">
+                  <li>
+                    <Icon name="check" size={12} /> Brief approved
+                  </li>
+                  <li>
+                    <Icon name="check" size={12} /> 8/10 tasks completed
+                  </li>
+                  <li>
+                    <Icon name="check" size={12} /> Project on track
+                  </li>
+                </ul>
+                <div className="mock-card-modules">
+                  <span>Tasks</span>
+                  <span>Timeline</span>
+                  <span>Invoices</span>
+                </div>
+              </div>
+
+              <div className="showcase-float-row">
+                <div className="showcase-float-badge">
+                  <Icon name="file" size={12} /> Client Brief
+                </div>
+                <div className="showcase-float-badge">
+                  <Icon name="spark" size={12} /> AI Analysis
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="showcase-bottom-strip">
+            <div>
+              <Icon name="spark" size={15} />
+              <span>
+                <strong>BriefReady AI</strong>
+                <small>AI-Powered Requirement Intelligence</small>
+              </span>
+            </div>
+            <div>
+              <Icon name="check" size={15} />
+              <span>
+                <strong>Approved Brief</strong>
+                <small>Confirmed scope before kickoff</small>
+              </span>
+            </div>
+            <div>
+              <Icon name="folder" size={15} />
+              <span>
+                <strong>FreelanceFlow</strong>
+                <small>Tasks, timeline &amp; invoices</small>
+              </span>
+            </div>
+          </div>
+        </section>
+
+        <section className="auth-card" aria-labelledby="auth-heading">
+          <div className="auth-heading">
+            <span className="auth-badge-pill">
+              <Icon name="spark" size={13} /> {signup ? 'Get Started' : 'Welcome Back'}
+            </span>
+            <h2 id="auth-heading">{signup ? 'Create your BriefFlow account' : 'Sign in to BriefFlow'}</h2>
+            <p>Access your briefs, projects, tasks, and invoices from one workspace.</p>
           </div>
 
           <div className="demo-account-box">
-            <div className="demo-account-meta">
-              <span className="avatar">{DEMO_ACCOUNT.initials}</span>
-              <div>
-                <strong>{DEMO_ACCOUNT.name}</strong>
-                <small>
-                  {DEMO_ACCOUNT.workspace} · {DEMO_ACCOUNT.email}
-                </small>
-              </div>
-              <span className="status-pill status-confirmed">Instant access</span>
+            <span className="demo-rocket-badge" aria-hidden="true">
+              <Icon name="rocket" size={18} />
+            </span>
+            <div className="demo-box-copy">
+              <strong>Explore the Demo Workspace</strong>
+              <p>No account required. Explore the full BriefReady → FreelanceFlow workflow.</p>
+              <small>
+                {DEMO_ACCOUNT.name} · {DEMO_ACCOUNT.workspace} · {DEMO_ACCOUNT.email}
+              </small>
             </div>
-            <button type="button" className="btn btn-primary auth-submit" onClick={() => navigateTo('/dashboard')}>
-              Continue with Demo Account <Icon name="arrow" size={16} />
+            <button type="button" className="btn demo-try-btn" onClick={onEnterDemo}>
+              Try Demo <Icon name="arrow" size={14} />
             </button>
           </div>
 
@@ -1973,40 +2285,43 @@ function AuthPage({
             {signup && (
               <label className="field-label">
                 Full name
-                <input autoComplete="name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Your name" required />
+                <span className="input-icon-wrap">
+                  <span className="input-left-icon">
+                    <Icon name="user" size={15} />
+                  </span>
+                  <input autoComplete="name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Your name" required />
+                </span>
               </label>
             )}
             <label className="field-label">
-              Email address
-              <input
-                type="email"
-                autoComplete="email"
-                value={email}
-                onChange={(event) => setEmail(event.target.value)}
-                placeholder="you@example.com"
-                required
-              />
+              Email
+              <span className="input-icon-wrap">
+                <span className="input-left-icon">
+                  <Icon name="mail" size={15} />
+                </span>
+                <input
+                  type="email"
+                  autoComplete="email"
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                  placeholder="you@example.com"
+                  required
+                />
+              </span>
             </label>
             <label className="field-label">
-              <span className="password-label">
-                Password
-                {!signup && (
-                  <button
-                    type="button"
-                    onClick={() => setMessage('Use Continue with Demo Account above to explore the full BriefFlow workspace.')}
-                  >
-                    Forgot password?
-                  </button>
-                )}
-              </span>
-              <span className="password-input-wrap">
+              Password
+              <span className="input-icon-wrap password-input-wrap">
+                <span className="input-left-icon">
+                  <Icon name="lock" size={15} />
+                </span>
                 <input
                   aria-label="Password"
                   type={showPassword ? 'text' : 'password'}
                   autoComplete={signup ? 'new-password' : 'current-password'}
                   value={password}
                   onChange={(event) => setPassword(event.target.value)}
-                  placeholder="At least 8 characters"
+                  placeholder="Enter your password"
                   minLength={8}
                   required
                 />
@@ -2020,53 +2335,82 @@ function AuthPage({
                 </button>
               </span>
             </label>
-            {!signup && (
-              <label className="remember-me">
-                <input type="checkbox" checked={rememberMe} onChange={(event) => setRememberMe(event.target.checked)} /> Remember me
-              </label>
-            )}
+
             {message && (
               <p role="alert" className="auth-message">
                 <Icon name="help" size={15} />
                 {message}
               </p>
             )}
-            <button type="submit" className="btn btn-white auth-submit">
+
+            <button type="submit" className="btn btn-primary auth-submit">
               {signup ? 'Create account' : 'Sign in'} <Icon name="arrow" size={16} />
             </button>
-          </form>
-        </section>
 
-        <aside className="auth-visual">
-          <span className="auth-orbit auth-orbit-one" />
-          <span className="auth-orbit auth-orbit-two" />
-          <div className="auth-visual-mark">
-            <Icon name="spark" size={25} />
+            {!signup && (
+              <button
+                type="button"
+                className="forgot-link"
+                onClick={() => setMessage('Password recovery requires a connected authentication provider. Click Try Demo above to explore Demo Workspace.')}
+              >
+                Forgot password?
+              </button>
+            )}
+          </form>
+
+          <div className="social-auth-row">
+            <button
+              type="button"
+              className="social-auth-btn"
+              onClick={() => setMessage('Google sign-in requires a connected authentication provider. Click Try Demo above to explore Demo Workspace.')}
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+                <path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5a5.6 5.6 0 0 1-2.4 3.7v3h3.9c2.3-2.1 3.5-5.2 3.5-8.9z" />
+                <path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.2 0-5.8-2.1-6.8-5H1.2v3.1A12 12 0 0 0 12 24z" />
+                <path fill="#FBBC05" d="M5.2 14.3a7.2 7.2 0 0 1 0-4.6V6.6H1.2a12 12 0 0 0 0 10.8l4-3.1z" />
+                <path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4C17.9 1.2 15.2 0 12 0A12 12 0 0 0 1.2 6.6l4 3.1c1-2.9 3.6-4.9 6.8-4.9z" />
+              </svg>
+              Sign in with Google
+            </button>
+            <button
+              type="button"
+              className="social-auth-btn"
+              onClick={() => setMessage('Microsoft sign-in requires a connected authentication provider. Click Try Demo above to explore Demo Workspace.')}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="2" y="2" width="9" height="9" fill="#F25022" />
+                <rect x="13" y="2" width="9" height="9" fill="#7FBA00" />
+                <rect x="2" y="13" width="9" height="9" fill="#00A4EF" />
+                <rect x="13" y="13" width="9" height="9" fill="#FFB900" />
+              </svg>
+              Sign in with Microsoft
+            </button>
           </div>
-          <span className="eyebrow">BRIEFFLOW WORKSPACE</span>
-          <h2>
-            BriefReady clarity. <span>FreelanceFlow execution.</span>
-          </h2>
-          <p>Turn raw client messages into structured briefs, approve scope, and deliver projects with tasks, timelines, time tracking, and invoices.</p>
-          <div className="auth-preview">
-            <span className="auth-preview-check">
-              <Icon name="check" size={14} />
-            </span>
-            <span>
-              <strong>Website Redesign</strong>
-              <small>Approved brief → 8/10 tasks · On Track</small>
-            </span>
-            <span className="auth-preview-value">80%</span>
+
+          <div className="auth-signup-row">
+            {signup ? (
+              <>
+                Already have an account?{' '}
+                <button type="button" onClick={() => navigateTo('/auth?mode=login')}>
+                  Sign in →
+                </button>
+              </>
+            ) : (
+              <>
+                Don&apos;t have an account?{' '}
+                <button type="button" onClick={() => navigateTo('/auth?mode=signup')}>
+                  Create one →
+                </button>
+              </>
+            )}
           </div>
-          <div className="auth-preview-line">
-            <i />
-          </div>
-        </aside>
+        </section>
       </div>
+
       <footer className="auth-footer">
         <span>© 2026 BriefFlow · AI-Powered Requirement Intelligence</span>
-        <button onClick={() => navigateTo('/')}>
-          Back to home <Icon name="arrow" size={13} />
+        <button type="button" onClick={() => navigateTo('/')}>
+          ← Back to home
         </button>
       </footer>
     </main>
