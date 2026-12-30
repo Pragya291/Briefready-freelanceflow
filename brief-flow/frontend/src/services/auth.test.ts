@@ -26,4 +26,8 @@ describe('workspace mode after authentication', () => {
       demo: false,
     })
   })
+
+  it('OAuth session also clears demo mode', () => {
+    expect(authenticatedSessionClearsDemo(session)).toBe(true)
+  })
 })

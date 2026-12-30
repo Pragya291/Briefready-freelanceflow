@@ -147,11 +147,16 @@ function readStore(): Store {
         projects: Array.isArray(parsed.projects) ? parsed.projects : [],
         activities: Array.isArray(parsed.activities) ? parsed.activities : [],
       }
+
     }
   } catch (error) {
     console.error('Could not load saved BriefFlow workspace data.', error)
   }
   return createInitialDemoStore()
+}
+
+function emptyStore(): Store {
+  return { briefs: [], projects: [], activities: [] }
 }
 
 function readPreferences() {
@@ -214,10 +219,10 @@ function AppRoutes() {
   const [demoSession, setDemoSession] = useState<boolean>(readDemoSession)
   const [authSession, setAuthSession] = useState<Session | null>(null)
   const [authReady, setAuthReady] = useState<boolean>(!isSupabaseConfigured)
-  const [store, setStore] = useState<Store>(readStore)
+  const [store, setStore] = useState<Store>(() => readDemoSession() ? readStore() : emptyStore())
   const [backendClients, setBackendClients] = useState<ClientRecord[]>([])
   const [theme, setTheme] = useState<'dark' | 'light'>(readTheme)
-  const [activeProjectId, setActiveProjectId] = useState(() => readStore().projects[0]?.id ?? '')
+  const [activeProjectId, setActiveProjectId] = useState('')
   const [mobileOpen, setMobileOpen] = useState(false)
   const [profileOpen, setProfileOpen] = useState(false)
   const [notificationsOpen, setNotificationsOpen] = useState(false)
@@ -266,6 +271,15 @@ function AppRoutes() {
   const activeWorkspaceLabel = isAuthenticated ? 'BriefFlow Workspace' : DEMO_ACCOUNT.workspace
   const activeAccountInitials = (activeAccountName.slice(0, 2) || DEMO_ACCOUNT.initials).toUpperCase()
 
+  useEffect(() => {
+    if (!isAuthenticated) return
+    setDemoSession(false)
+    setStore(emptyStore())
+    setBackendClients([])
+    setActiveProjectId('')
+    clearStoredBackendBriefIds()
+  }, [authSession?.user?.id, isAuthenticated])
+
   const refreshFreelanceFlowWorkspace = useCallback(async () => {
     if (!isSupabaseConfigured || !supabase) return
     setWorkspaceLoading(true)
@@ -312,6 +326,9 @@ function AppRoutes() {
       setAuthSession(data.session ?? null)
       if (authenticatedSessionClearsDemo(data.session)) {
         setDemoSession(false)
+        setStore(emptyStore())
+        setBackendClients([])
+        setActiveProjectId('')
         try {
           sessionStorage.removeItem(DEMO_SESSION_KEY)
         } catch {
@@ -325,6 +342,9 @@ function AppRoutes() {
       setAuthSession(nextSession)
       if (authenticatedSessionClearsDemo(nextSession)) {
         setDemoSession(false)
+        setStore(emptyStore())
+        setBackendClients([])
+        setActiveProjectId('')
         try {
           sessionStorage.removeItem(DEMO_SESSION_KEY)
         } catch {
@@ -396,19 +416,19 @@ function AppRoutes() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(store))
+      if (demoSession) localStorage.setItem(STORAGE_KEY, JSON.stringify(store))
     } catch (error) {
       console.error('Could not save BriefFlow workspace data.', error)
     }
-  }, [store])
+  }, [store, demoSession])
 
   useEffect(() => {
     try {
-      localStorage.setItem(PREFS_KEY, JSON.stringify(preferences))
+      if (demoSession) localStorage.setItem(PREFS_KEY, JSON.stringify(preferences))
     } catch (error) {
       console.error('Could not save BriefFlow preferences.', error)
     }
-  }, [preferences])
+  }, [preferences, demoSession])
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -1143,6 +1163,7 @@ function AppRoutes() {
   const toggleTheme = () => setTheme((current) => (current === 'dark' ? 'light' : 'dark'))
 
   const enterDemoSession = () => {
+    setAuthSession(null)
     setDemoSession(true)
     try {
       sessionStorage.setItem(DEMO_SESSION_KEY, 'active')
@@ -2576,6 +2597,7 @@ function AuthPage({
       setMessage('Workspace account sign-in requires a connected authentication provider. Click Explore Demo Workspace above to enter immediately.')
       return
     }
+
     if (submitting) return
     setSubmitting(true)
     setMessage('')
@@ -2608,6 +2630,26 @@ function AuthPage({
       }
     } catch {
       setMessage('Unable to reach the authentication service. Please try again.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const continueWithGoogle = async () => {
+    if (!isSupabaseConfigured || !supabase) {
+      setMessage('Google sign-in is unavailable until Supabase is configured.')
+      return
+    }
+    setSubmitting(true)
+    setMessage('')
+    try {
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: { redirectTo: `${window.location.origin}/` },
+      })
+      if (error) setMessage(error.message || 'Unable to continue with Google.')
+    } catch {
+      setMessage('Unable to reach Google sign-in. Please try again.')
     } finally {
       setSubmitting(false)
     }
@@ -2850,6 +2892,15 @@ function AuthPage({
               </button>
             )}
           </form>
+
+          <button
+            type="button"
+            className="btn btn-white auth-submit"
+            onClick={() => void continueWithGoogle()}
+            disabled={submitting}
+          >
+            Continue with Google
+          </button>
 
           <div className="auth-signup-row">
             {signup ? (
