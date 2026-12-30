@@ -17,6 +17,7 @@ export type Brief = {
   missing: string[]
   deliverables: string[]
   questions: string[]
+  canonicalBrief?: import('../services/briefService').CanonicalBrief | null
   status: 'Draft' | 'Confirmed'
   lifecycle?: BriefLifecycleStage
   projectId?: string

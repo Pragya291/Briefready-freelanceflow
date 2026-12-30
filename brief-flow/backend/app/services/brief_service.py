@@ -321,8 +321,10 @@ class BriefService:
             )
         try:
             result = await self.ai_service.analyze_request(request_text)
+            fallback = analyze_deterministically(request_text)
             return result.model_copy(
                 update={
+                    "canonical_brief": fallback,
                     "analysis_method": "ai-enhanced",
                     "notice": "AI analysis was used. Review every finding before approval.",
                 }
@@ -351,6 +353,7 @@ class BriefService:
                 original_request=request_text,
                 deliverables=[deliverable.title for deliverable in fallback.deliverables],
                 client_questions=[question.text for question in fallback.questions],
+                canonical_brief=fallback,
                 analysis_method="rule-based",
                 notice=(
                     "AI analysis was unavailable; deterministic rule-based analysis was used. "

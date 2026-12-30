@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import axios from 'axios'
 import type { Session } from '@supabase/supabase-js'
@@ -220,6 +220,8 @@ function AppRoutes() {
   const [authSession, setAuthSession] = useState<Session | null>(null)
   const [authReady, setAuthReady] = useState<boolean>(!isSupabaseConfigured)
   const [store, setStore] = useState<Store>(() => readDemoSession() ? readStore() : emptyStore())
+  const authenticatedUserId = useRef<string | null>(null)
+  const projectRequestKeys = useRef<Record<string, string>>({})
   const [backendClients, setBackendClients] = useState<ClientRecord[]>([])
   const [theme, setTheme] = useState<'dark' | 'light'>(readTheme)
   const [activeProjectId, setActiveProjectId] = useState('')
@@ -272,7 +274,13 @@ function AppRoutes() {
   const activeAccountInitials = (activeAccountName.slice(0, 2) || DEMO_ACCOUNT.initials).toUpperCase()
 
   useEffect(() => {
-    if (!isAuthenticated) return
+    if (!isAuthenticated) {
+      authenticatedUserId.current = null
+      return
+    }
+    const nextUserId = authSession?.user?.id ?? null
+    if (authenticatedUserId.current === nextUserId) return
+    authenticatedUserId.current = nextUserId
     setDemoSession(false)
     setStore(emptyStore())
     setBackendClients([])
@@ -622,8 +630,7 @@ function AppRoutes() {
   const analyze = async (event: FormEvent) => {
     event.preventDefault()
     if (analyzing) return
-    const trimmedRequest = request.trim()
-    if (trimmedRequest.length < 20) {
+    if (request.trim().length < 20) {
       setAnalysisError('Add a little more detail to the client request (at least 20 characters).')
       setToast('Add a little more detail to the client request (at least 20 characters).')
       return
@@ -636,7 +643,7 @@ function AppRoutes() {
       350,
     )
     try {
-      const structured = await analyzeBrief(trimmedRequest)
+      const structured = await analyzeBrief(request)
       setAnalysisProgress(92)
       const derivedTitle =
         title.trim() ||
@@ -655,6 +662,7 @@ function AppRoutes() {
           missing_decisions: structured.missing_decisions,
           deliverables: structured.deliverables,
           client_questions: structured.client_questions,
+          canonical_brief: structured.canonical_brief ?? null,
         })
         finalBrief = toFrontendBrief(saved, { category, deadline, clientName })
         setToast('BriefReady AI analyzed and saved your brief.')
@@ -842,12 +850,27 @@ function AppRoutes() {
 
       if (showTransition) setApprovalStage(1)
       const resolvedClientName = activeBrief.clientName?.trim() || clientName.trim() || 'Demo Client'
+      const budgetMatch = activeBrief.original.match(/(?:₹|\$|€|£|INR\s*|USD\s*)\s*[0-9][0-9,]*(?:\.[0-9]+)?/i)
+      const explicitBudget = budgetMatch
+        ? Number(budgetMatch[0].replace(/[^\d.]/g, ''))
+        : Number.NaN
+      const selectedClientId = activeBrief.clientId || backendClients[0]?.id
+      if (!selectedClientId || !Number.isFinite(explicitBudget) || explicitBudget <= 0) {
+        setToast('Choose or create a client and review an explicit budget before creating the project.')
+        setCreatingProject(false)
+        return
+      }
+      const requestKey =
+        projectRequestKeys.current[briefId] ?? (projectRequestKeys.current[briefId] = crypto.randomUUID())
       const result = await createProjectFromBrief(briefId, {
         project_name: activeBrief.title,
-        client_id: activeBrief.clientId || null,
+        client_id: selectedClientId,
         client_name: resolvedClientName,
         status: 'ON_HOLD',
-        budget: 0,
+        budget: explicitBudget,
+        request_key: requestKey,
+        selected_deliverable_ids: activeBrief.deliverables.map((_, index) => `d${index + 1}`),
+        edited_scope: activeBrief.confirmed.join('\n'),
         deadline: activeBrief.deadline || null,
       })
 
@@ -1163,7 +1186,13 @@ function AppRoutes() {
   const toggleTheme = () => setTheme((current) => (current === 'dark' ? 'light' : 'dark'))
 
   const enterDemoSession = () => {
+    if (supabase) void supabase.auth.signOut()
     setAuthSession(null)
+    authenticatedUserId.current = null
+    setStore(createInitialDemoStore())
+    setBackendClients([])
+    setActiveProjectId('')
+    clearStoredBackendBriefIds()
     setDemoSession(true)
     try {
       sessionStorage.setItem(DEMO_SESSION_KEY, 'active')
@@ -1175,6 +1204,10 @@ function AppRoutes() {
 
   const exitDemoSession = () => {
     setDemoSession(false)
+    setStore(emptyStore())
+    setBackendClients([])
+    setActiveProjectId('')
+    clearStoredBackendBriefIds()
     try {
       sessionStorage.removeItem(DEMO_SESSION_KEY)
     } catch {
@@ -1190,7 +1223,11 @@ function AppRoutes() {
   if (route === '/auth') {
     return (
       <AuthPage
-        mode={new URLSearchParams(location.search).get('mode') === 'signup' ? 'signup' : 'login'}
+        mode={(new URLSearchParams(location.search).get('mode') === 'signup'
+          ? 'signup'
+          : new URLSearchParams(location.search).get('mode') === 'reset'
+            ? 'reset'
+            : 'login')}
         theme={theme}
         toggleTheme={toggleTheme}
         navigateTo={navigateTo}
@@ -2577,7 +2614,7 @@ function AuthPage({
   navigateTo,
   onEnterDemo,
 }: {
-  mode: 'login' | 'signup'
+  mode: 'login' | 'signup' | 'reset'
   theme: 'dark' | 'light'
   toggleTheme: () => void
   navigateTo: (path: string) => void
@@ -2590,6 +2627,7 @@ function AuthPage({
   const [showPassword, setShowPassword] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const signup = mode === 'signup'
+  const resetting = mode === 'reset'
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -2602,7 +2640,15 @@ function AuthPage({
     setSubmitting(true)
     setMessage('')
     try {
-      if (signup) {
+      if (resetting) {
+        const { error } = await supabase.auth.updateUser({ password })
+        if (error) {
+          setMessage(error.message || 'Unable to update your password.')
+          return
+        }
+        setMessage('Password updated. You can now sign in.')
+        navigateTo('/auth?mode=login')
+      } else if (signup) {
         const { data, error } = await supabase.auth.signUp({
           email: email.trim(),
           password,
@@ -2645,11 +2691,34 @@ function AuthPage({
     try {
       const { error } = await supabase.auth.signInWithOAuth({
         provider: 'google',
-        options: { redirectTo: `${window.location.origin}/` },
+        options: { redirectTo: `${window.location.origin}/dashboard` },
       })
       if (error) setMessage(error.message || 'Unable to continue with Google.')
     } catch {
       setMessage('Unable to reach Google sign-in. Please try again.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const sendPasswordReset = async () => {
+    if (!isSupabaseConfigured || !supabase) {
+      setMessage('Password recovery requires a connected authentication provider.')
+      return
+    }
+    if (!email.trim()) {
+      setMessage('Enter your account email first, then request a password reset.')
+      return
+    }
+    setSubmitting(true)
+    setMessage('')
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+        redirectTo: `${window.location.origin}/auth?mode=reset`,
+      })
+      setMessage(error ? error.message : 'Check your email for a secure password reset link.')
+    } catch {
+      setMessage('Unable to request a password reset. Please try again.')
     } finally {
       setSubmitting(false)
     }
@@ -2788,10 +2857,10 @@ function AuthPage({
         <section className="auth-card" aria-labelledby="auth-heading">
           <div className="auth-heading">
             <span className="auth-badge-pill">
-              <Icon name="spark" size={13} /> {signup ? 'Get Started' : 'Welcome Back'}
+              <Icon name="spark" size={13} /> {resetting ? 'Secure Reset' : signup ? 'Get Started' : 'Welcome Back'}
             </span>
-            <h2 id="auth-heading">{signup ? 'Create your BriefFlow account' : 'Sign in to BriefFlow'}</h2>
-            <p>Access your briefs, projects, tasks, and invoices from one workspace.</p>
+            <h2 id="auth-heading">{resetting ? 'Choose a new password' : signup ? 'Create your BriefFlow account' : 'Sign in to BriefFlow'}</h2>
+            <p>{resetting ? 'Set a strong new password for your account.' : 'Access your briefs, projects, tasks, and invoices from one workspace.'}</p>
           </div>
 
           <div className="demo-account-box">
@@ -2817,7 +2886,7 @@ function AuthPage({
           </div>
 
           <form className="auth-form" onSubmit={submit}>
-            {signup && (
+            {!resetting && signup && (
               <label className="field-label">
                 Full name
                 <span className="input-icon-wrap">
@@ -2879,14 +2948,14 @@ function AuthPage({
             )}
 
             <button type="submit" className="btn btn-white auth-submit" disabled={submitting}>
-              {submitting ? (signup ? 'Creating account...' : 'Signing in...') : (signup ? 'Create account' : 'Sign in')} <Icon name="arrow" size={16} />
+              {submitting ? (resetting ? 'Updating...' : signup ? 'Creating account...' : 'Signing in...') : (resetting ? 'Update password' : signup ? 'Create account' : 'Sign in')} <Icon name="arrow" size={16} />
             </button>
 
             {!signup && (
               <button
                 type="button"
                 className="forgot-link"
-                onClick={() => setMessage('Password recovery requires a connected authentication provider. Click Explore Demo Workspace above to enter immediately.')}
+                onClick={() => void sendPasswordReset()}
               >
                 Forgot password?
               </button>

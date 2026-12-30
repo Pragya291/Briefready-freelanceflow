@@ -19,6 +19,42 @@ export type StructuredBrief = {
   original_request: string
   deliverables: string[]
   client_questions: string[]
+  analysis_method?: 'rule-based' | 'ai-enhanced'
+  notice?: string
+  canonical_brief?: CanonicalBrief | null
+}
+
+export type CanonicalEvidence = { quote: string; start: number; end: number }
+export type CanonicalFinding = {
+  id: string
+  status: 'confirmed' | 'unclear' | 'missing' | 'excluded'
+  category: string
+  title: string
+  description: string
+  priority?: 'critical' | 'important' | 'optional'
+  evidence?: CanonicalEvidence | null
+  question?: string | null
+}
+export type CanonicalDeliverable = {
+  id: string
+  title: string
+  requirement_id: string
+  complete?: boolean
+}
+export type CanonicalQuestion = {
+  id: string
+  text: string
+  priority: 'critical' | 'important' | 'optional'
+  finding_id: string
+}
+export type CanonicalBrief = {
+  title: string
+  original_request: string
+  findings: CanonicalFinding[]
+  deliverables: CanonicalDeliverable[]
+  questions: CanonicalQuestion[]
+  method: 'rule-based' | 'ai-enhanced'
+  notice: string
 }
 
 export type BriefSaveRequest = StructuredBrief & {
@@ -41,6 +77,7 @@ export type BriefUpdateRequest = {
   original_request?: string | null
   deliverables?: string[] | null
   client_questions?: string[] | null
+  canonical_brief?: CanonicalBrief | null
 }
 
 export type SavedBrief = StructuredBrief & {
@@ -92,6 +129,9 @@ export type ProjectCreationRequest = {
   start_date?: string | null
   deadline?: string | null
   shared_with_client?: boolean
+  request_key?: string
+  selected_deliverable_ids?: string[]
+  edited_scope?: string
 }
 
 export type BackendProjectRecord = {
@@ -162,6 +202,7 @@ export async function saveBrief(payload: BriefSaveRequest): Promise<SavedBrief> 
     deliverables: sanitizeStringList(payload.deliverables),
     client_questions: sanitizeStringList(payload.client_questions),
     status: payload.status ?? 'draft',
+    canonical_brief: payload.canonical_brief,
   }
   const cleanTitle = payload.title?.trim()
   if (cleanTitle) body.title = cleanTitle.slice(0, 150)
@@ -203,6 +244,7 @@ export async function updateBriefRecord(briefId: string, payload: BriefUpdateReq
   if (payload.notes !== undefined) {
     body.notes = payload.notes?.trim().slice(0, 8000) || null
   }
+  if (payload.canonical_brief !== undefined) body.canonical_brief = payload.canonical_brief
   if (payload.confirmed_requirements !== undefined && payload.confirmed_requirements !== null) {
     body.confirmed_requirements = sanitizeStringList(payload.confirmed_requirements)
   }
@@ -257,6 +299,9 @@ export async function createProjectFromBrief(
   if (payload?.start_date) body.start_date = payload.start_date
   if (payload?.deadline) body.deadline = payload.deadline
   if (payload?.shared_with_client !== undefined) body.shared_with_client = payload.shared_with_client
+  if (payload?.request_key) body.request_key = payload.request_key
+  if (payload?.selected_deliverable_ids) body.selected_deliverable_ids = payload.selected_deliverable_ids
+  if (payload?.edited_scope !== undefined) body.edited_scope = payload.edited_scope
 
   const { data } = await api.post<CreatedProjectFromBriefResponse>(
     `/api/brief/${encodeURIComponent(briefId)}/create-project`,
@@ -335,6 +380,7 @@ export function toFrontendBrief(saved: SavedBrief, existing?: Partial<Brief>): B
     missing: saved.missing_decisions,
     deliverables: saved.deliverables,
     questions: saved.client_questions,
+    canonicalBrief: saved.canonical_brief ?? existing?.canonicalBrief ?? null,
     status: isApprovedOrConverted ? 'Confirmed' : 'Draft',
     lifecycle: backendStatusToLifecycle(saved.status),
     projectId: existing?.projectId,
@@ -360,6 +406,7 @@ export function toBriefSavePayload(
     missing_decisions: brief.missing,
     deliverables: brief.deliverables,
     client_questions: brief.questions,
+    canonical_brief: brief.canonicalBrief ?? null,
   }
 }
 
