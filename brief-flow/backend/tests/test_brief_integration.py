@@ -457,7 +457,7 @@ class BriefFreelanceFlowIntegrationTests(unittest.TestCase):
         # Brief remains approved
         self.assertEqual(client.get(f"/api/brief/{brief_id}").json()["status"], "approved")
 
-    def test_auth_dependency_requires_bearer_and_verifies_firebase_token(self) -> None:
+    def test_auth_dependency_requires_bearer_and_verifies_supabase_session(self) -> None:
         service = BriefService(store=self.store)
         self.app.dependency_overrides[get_brief_service] = lambda: service
         client = TestClient(self.app, raise_server_exceptions=False)
@@ -466,44 +466,26 @@ class BriefFreelanceFlowIntegrationTests(unittest.TestCase):
         unauth_res = client.post("/api/brief/any-id/create-project")
         self.assertEqual(unauth_res.status_code, 401)
 
-        # Missing Firebase config -> 503
-        with patch("app.api.dependencies.is_firebase_configured", return_value=False):
+        # Missing Supabase config -> 503
+        with patch.dict(os.environ, {"SUPABASE_URL": "", "SUPABASE_PUBLISHABLE_KEY": ""}, clear=False):
             no_cfg_res = client.post(
                 "/api/brief/any-id/create-project",
                 headers={"Authorization": "Bearer user-jwt-token"},
             )
             self.assertEqual(no_cfg_res.status_code, 503)
 
-        # Valid verified Firebase user + mocked mapped DB client resolves Workspace
+        # Valid mocked Supabase auth + role lookup resolves Workspace
         fake_supabase = SimpleNamespace(
-            table=lambda name: SimpleNamespace(
-                select=lambda _cols: SimpleNamespace(
-                    eq=lambda _k, _v: SimpleNamespace(
-                        limit=lambda _n: SimpleNamespace(
-                            execute=lambda: SimpleNamespace(
-                                data=[{"user_id": str(FREELANCER_ID)}]
-                                if name == "firebase_user_identities"
-                                else [{"role": "freelancer"}]
-                            )
-                        )
-                    )
-                )
-            )
-        )
-        from app.core.firebase import FirebaseUser
-
-        verified_user = FirebaseUser(
-            uid="firebase-uid-123",
-            email="freelancer@example.com",
-            email_verified=True,
-            display_name="Freelancer",
+            auth=SimpleNamespace(
+                get_user=lambda jwt: SimpleNamespace(user=SimpleNamespace(id=str(FREELANCER_ID)))
+            ),
+            postgrest=SimpleNamespace(auth=lambda token: None),
+            rpc=lambda fn, args: SimpleNamespace(execute=lambda: SimpleNamespace(data="freelancer")),
         )
         with (
-            patch("app.api.dependencies.is_firebase_configured", return_value=True),
-            patch("app.api.dependencies.verify_firebase_id_token", return_value=verified_user),
             patch.dict(
                 os.environ,
-                {"SUPABASE_URL": "https://example.supabase.co", "SUPABASE_SERVICE_ROLE_KEY": "service-key"},
+                {"SUPABASE_URL": "https://example.supabase.co", "SUPABASE_PUBLISHABLE_KEY": "pub-key"},
                 clear=False,
             ),
             patch("app.api.dependencies.create_supabase_client", return_value=fake_supabase),
@@ -511,7 +493,7 @@ class BriefFreelanceFlowIntegrationTests(unittest.TestCase):
             # Brief does not exist -> passes auth and hits brief lookup -> 404
             auth_res = client.post(
                 "/api/brief/missing-brief/create-project",
-                headers={"Authorization": "Bearer valid-firebase-id-token"},
+                headers={"Authorization": "Bearer valid-jwt-token"},
             )
             self.assertEqual(auth_res.status_code, 404)
 

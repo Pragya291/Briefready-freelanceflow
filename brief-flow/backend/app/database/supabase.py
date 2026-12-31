@@ -32,9 +32,7 @@ def _table(table:str):
 
 class SupabaseRepository:
     """Database adapter for an injected SDK client. The API owner authenticates/configures it."""
-    def __init__(self,client:Any,*,inject_owner:bool=False):
-        self.client=client
-        self.inject_owner=inject_owner
+    def __init__(self,client:Any):self.client=client
     def list(self,table,user,*,limit,offset,filters=None):
         table=_table(table)
         query=self.client.table(table).select(TABLE_FIELDS[table]).eq("user_id",str(user.user_id))
@@ -50,8 +48,7 @@ class SupabaseRepository:
     def insert(self,table,user,payload):
         table=_table(table)
         if "user_id" in payload:raise ValidationFailed("Owner cannot be provided in payload")
-        insert_payload={**payload,"user_id":str(user.user_id)} if self.inject_owner else payload
-        rows=self.client.table(table).insert(insert_payload).execute().data
+        rows=self.client.table(table).insert(payload).execute().data
         if not rows or len(rows)!=1:raise ValidationFailed("Database did not confirm insertion")
         return require_owner(rows[0],user)
     def update(self,table,user,record_id,payload):
