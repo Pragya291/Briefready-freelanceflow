@@ -1,23 +1,10 @@
 import axios, { AxiosError } from 'axios'
-import { createClient, type SupabaseClient } from '@supabase/supabase-js'
+import { firebaseAuthClient, isFirebaseConfigured } from './firebase'
 
 const RAW_API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.trim()
 export const API_BASE_URL = (RAW_API_URL || 'http://localhost:8000').replace(/\/+$/, '')
 
-const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() || ''
-const SUPABASE_ANON_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() || ''
-
-export const isSupabaseConfigured = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY)
-
-export const supabase: SupabaseClient | null = isSupabaseConfigured
-  ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-      auth: {
-        persistSession: true,
-        autoRefreshToken: true,
-        detectSessionInUrl: true,
-      },
-    })
-  : null
+export { isFirebaseConfigured }
 
 type TokenGetter = () => Promise<string | null> | string | null
 
@@ -37,14 +24,13 @@ export async function getAccessToken(): Promise<string | null> {
       const token = await customTokenGetter()
       if (token && token.trim()) return token.trim()
     } catch {
-      // fall through to Supabase session lookup
+      // fall through to Firebase current user token lookup
     }
   }
-  if (!supabase) return null
+  const currentUser = firebaseAuthClient?.currentUser
+  if (!currentUser || !currentUser.emailVerified) return null
   try {
-    const { data, error } = await supabase.auth.getSession()
-    if (error) return null
-    return data.session?.access_token ?? null
+    return await currentUser.getIdToken()
   } catch {
     return null
   }

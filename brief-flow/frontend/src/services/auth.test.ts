@@ -1,5 +1,32 @@
-import { describe, expect, it } from 'vitest'
-import { getAuthErrorMessage, validateAuthForm, type AuthFormValues } from './auth'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const firebaseAuthMocks = vi.hoisted(() => ({
+  createUserWithEmailAndPassword: vi.fn(),
+  onAuthStateChanged: vi.fn(),
+  sendEmailVerification: vi.fn(),
+  signInWithEmailAndPassword: vi.fn(),
+  signOut: vi.fn(),
+  updateProfile: vi.fn(),
+}))
+
+const mockAuthState = vi.hoisted(() => ({
+  currentUser: null as Record<string, unknown> | null,
+  authStateReady: vi.fn().mockResolvedValue(undefined),
+}))
+
+vi.mock('firebase/auth', () => firebaseAuthMocks)
+vi.mock('./firebase', () => ({
+  firebaseAuthClient: mockAuthState,
+  isFirebaseConfigured: true,
+}))
+
+import {
+  EmailNotVerifiedError,
+  firebaseAuth,
+  getAuthErrorMessage,
+  validateAuthForm,
+  type AuthFormValues,
+} from './auth'
 
 const validSignup: AuthFormValues = {
   name: 'Alex Creator',
@@ -9,6 +36,11 @@ const validSignup: AuthFormValues = {
 }
 
 describe('authentication form validation', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockAuthState.currentUser = null
+  })
+
   it('requires full name for signup', () => {
     expect(validateAuthForm('signUp', { ...validSignup, name: '  ' })).toBe('Enter your full name.')
   })
@@ -34,16 +66,125 @@ describe('authentication form validation', () => {
       .toBe('Enter your password.')
   })
 
-  it('normalizes common authentication errors for users', () => {
-    expect(getAuthErrorMessage(new Error('Invalid login credentials'), 'Sign in failed.'))
+  it('normalizes common Firebase authentication errors for users', () => {
+    expect(getAuthErrorMessage({ code: 'auth/invalid-credential' }, 'Sign in failed.'))
       .toBe('Invalid email or password.')
-    expect(getAuthErrorMessage(new Error('User already registered'), 'Sign up failed.'))
+    expect(getAuthErrorMessage({ code: 'auth/wrong-password' }, 'Sign in failed.'))
+      .toBe('Invalid email or password.')
+    expect(getAuthErrorMessage({ code: 'auth/user-not-found' }, 'Sign in failed.'))
+      .toBe('Invalid email or password.')
+    expect(getAuthErrorMessage({ code: 'auth/email-already-in-use' }, 'Sign up failed.'))
       .toBe('An account with this email already exists. Sign in instead.')
-    expect(getAuthErrorMessage(new Error('Email not confirmed'), 'Sign in failed.'))
-      .toBe('Confirm your email address before signing in. Check your inbox for the verification link.')
-    expect(getAuthErrorMessage({ message: 'Too many requests' }, 'Sign in failed.'))
+    expect(getAuthErrorMessage(new EmailNotVerifiedError(), 'Sign in failed.'))
+      .toBe('Please verify your email before signing in.')
+    expect(getAuthErrorMessage({ code: 'auth/too-many-requests' }, 'Sign in failed.'))
       .toBe('Too many attempts. Please wait a minute and try again.')
-    expect(getAuthErrorMessage(new TypeError('Failed to fetch'), 'Sign in failed.'))
+    expect(getAuthErrorMessage({ code: 'auth/network-request-failed' }, 'Sign in failed.'))
       .toBe('Unable to reach the authentication service. Check your connection and try again.')
+    expect(getAuthErrorMessage({ code: 'auth/operation-not-allowed' }, 'Sign in failed.'))
+      .toBe('Email/Password authentication is not enabled in Firebase Console.')
+    expect(getAuthErrorMessage({ code: 'auth/unauthorized-continue-uri' }, 'Sign up failed.'))
+      .toBe('This app domain is not authorized in Firebase Console (Authentication → Settings → Authorized domains).')
+  })
+
+  it('sends verification email and signs out immediately after signup', async () => {
+    const user = { uid: 'u1', email: 'alex@example.com', emailVerified: false, displayName: null }
+    firebaseAuthMocks.createUserWithEmailAndPassword.mockResolvedValue({ user })
+    firebaseAuthMocks.updateProfile.mockResolvedValue(undefined)
+    firebaseAuthMocks.sendEmailVerification.mockResolvedValue(undefined)
+    firebaseAuthMocks.signOut.mockResolvedValue(undefined)
+
+    const result = await firebaseAuth.signUp('alex@example.com', 'StrongPass8', 'Alex Creator')
+
+    expect(result).toBeNull()
+    expect(firebaseAuthMocks.updateProfile).toHaveBeenCalledWith(user, { displayName: 'Alex Creator' })
+    expect(firebaseAuthMocks.sendEmailVerification).toHaveBeenCalledTimes(1)
+    expect(firebaseAuthMocks.signOut).toHaveBeenCalledTimes(1)
+  })
+
+  it('reloads user on login, blocks unverified users, and signs them out', async () => {
+    const user = {
+      uid: 'u1',
+      email: 'alex@example.com',
+      displayName: 'Alex Creator',
+      emailVerified: false,
+      reload: vi.fn().mockResolvedValue(undefined),
+      getIdToken: vi.fn().mockResolvedValue('tok-1'),
+    }
+    mockAuthState.currentUser = user
+    firebaseAuthMocks.signInWithEmailAndPassword.mockResolvedValue({ user })
+    firebaseAuthMocks.signOut.mockResolvedValue(undefined)
+
+    await expect(firebaseAuth.signIn('alex@example.com', 'StrongPass8')).rejects.toBeInstanceOf(EmailNotVerifiedError)
+    expect(user.reload).toHaveBeenCalledTimes(1)
+    expect(firebaseAuthMocks.signOut).toHaveBeenCalledTimes(1)
+    expect(user.getIdToken).not.toHaveBeenCalled()
+  })
+
+  it('uses refreshed currentUser and force-refreshes ID token after email verification', async () => {
+    const staleUser = {
+      uid: 'u1',
+      email: 'alex@example.com',
+      displayName: 'Alex Creator',
+      emailVerified: false,
+      reload: vi.fn().mockImplementation(async () => {
+        mockAuthState.currentUser = refreshedUser
+      }),
+      getIdToken: vi.fn().mockResolvedValue('stale-token'),
+    }
+    const refreshedUser = {
+      uid: 'u1',
+      email: 'alex@example.com',
+      displayName: 'Alex Creator',
+      emailVerified: true,
+      getIdToken: vi.fn().mockResolvedValue('fresh-verified-token'),
+    }
+    mockAuthState.currentUser = staleUser
+    firebaseAuthMocks.signInWithEmailAndPassword.mockResolvedValue({ user: staleUser })
+
+    const session = await firebaseAuth.signIn('alex@example.com', 'StrongPass8')
+
+    expect(staleUser.reload).toHaveBeenCalledTimes(1)
+    expect(refreshedUser.getIdToken).toHaveBeenCalledWith(true)
+    expect(session.accessToken).toBe('fresh-verified-token')
+    expect(session.user.emailVerified).toBe(true)
+  })
+
+  it('resends verification email and signs out when still unverified', async () => {
+    const user = {
+      uid: 'u1',
+      email: 'alex@example.com',
+      emailVerified: false,
+      reload: vi.fn().mockResolvedValue(undefined),
+    }
+    mockAuthState.currentUser = null
+    firebaseAuthMocks.signInWithEmailAndPassword.mockResolvedValue({ user })
+    firebaseAuthMocks.sendEmailVerification.mockResolvedValue(undefined)
+    firebaseAuthMocks.signOut.mockResolvedValue(undefined)
+
+    const result = await firebaseAuth.resendVerificationEmail('alex@example.com', 'StrongPass8')
+
+    expect(result).toBe('sent')
+    expect(user.reload).toHaveBeenCalledTimes(1)
+    expect(firebaseAuthMocks.sendEmailVerification).toHaveBeenCalledTimes(1)
+    expect(firebaseAuthMocks.signOut).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports already-verified when user verifies in another tab before clicking resend', async () => {
+    const user = {
+      uid: 'u1',
+      email: 'alex@example.com',
+      emailVerified: true,
+      reload: vi.fn().mockResolvedValue(undefined),
+    }
+    mockAuthState.currentUser = null
+    firebaseAuthMocks.signInWithEmailAndPassword.mockResolvedValue({ user })
+    firebaseAuthMocks.signOut.mockResolvedValue(undefined)
+
+    const result = await firebaseAuth.resendVerificationEmail('alex@example.com', 'StrongPass8')
+
+    expect(result).toBe('already-verified')
+    expect(firebaseAuthMocks.sendEmailVerification).not.toHaveBeenCalled()
+    expect(firebaseAuthMocks.signOut).toHaveBeenCalledTimes(1)
   })
 })

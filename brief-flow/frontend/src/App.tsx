@@ -1,14 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import axios from 'axios'
-import type { Session } from '@supabase/supabase-js'
 import './App.css'
 import {
   checkBackendHealth,
   getApiErrorMessage,
-  isSupabaseConfigured,
+  isFirebaseConfigured,
 } from './services/api'
-import { getAuthErrorMessage, supabaseAuth, validateAuthForm } from './services/auth'
+import {
+  EmailNotVerifiedError,
+  firebaseAuth,
+  getAuthErrorMessage,
+  validateAuthForm,
+  type AuthSession,
+} from './services/auth'
 import {
   analyzeBrief,
   clearStoredBackendBriefIds,
@@ -184,8 +189,8 @@ function App() {
 function AppRoutes() {
   const location = useLocation()
   const navigate = useNavigate()
-  const [authSession, setAuthSession] = useState<Session | null>(null)
-  const [authReady, setAuthReady] = useState<boolean>(!isSupabaseConfigured)
+  const [authSession, setAuthSession] = useState<AuthSession | null>(null)
+  const [authReady, setAuthReady] = useState<boolean>(!isFirebaseConfigured)
   const [store, setStore] = useState<Store>(emptyStore)
   const authenticatedUserId = useRef<string | null>(null)
   const projectRequestKeys = useRef<Record<string, string>>({})
@@ -235,10 +240,9 @@ function AppRoutes() {
   const [settingsSaved, setSettingsSaved] = useState(false)
   const [now, setNow] = useState(() => Date.now())
 
-  const isAuthenticated = Boolean(authSession?.access_token)
+  const isAuthenticated = Boolean(authSession?.accessToken && authSession.user.emailVerified)
   const activeAccountName =
-    authSession?.user?.user_metadata?.full_name ||
-    authSession?.user?.user_metadata?.display_name ||
+    authSession?.user?.displayName ||
     authSession?.user?.email?.split('@')[0] ||
     'Account'
   const activeAccountEmail = authSession?.user?.email ?? ''
@@ -260,7 +264,7 @@ function AppRoutes() {
   }, [authSession?.user?.id, isAuthenticated])
 
   const refreshFreelanceFlowWorkspace = useCallback(async () => {
-    if (!isSupabaseConfigured) return
+    if (!isFirebaseConfigured) return
     setWorkspaceLoading(true)
     try {
       const [clientsData, projectsData, tasksData] = await Promise.all([
@@ -294,12 +298,12 @@ function AppRoutes() {
     }
   }, [])
 
-  // Restore the persisted Supabase session before rendering private routes.
+  // Restore the persisted Firebase Auth session (verified users only) before rendering private routes.
   useEffect(() => {
-    if (!isSupabaseConfigured) return
+    if (!isFirebaseConfigured) return
     let mounted = true
     let sessionUpdatedByListener = false
-    const unsubscribe = supabaseAuth.onAuthStateChange((nextSession) => {
+    const unsubscribe = firebaseAuth.onAuthStateChange((nextSession) => {
       if (!mounted) return
       sessionUpdatedByListener = true
       setAuthSession(nextSession)
@@ -311,12 +315,12 @@ function AppRoutes() {
       }
       setAuthReady(true)
     })
-    void supabaseAuth.getSession().then((session) => {
+    void firebaseAuth.getSession().then((session) => {
       if (!mounted || sessionUpdatedByListener) return
       setAuthSession(session)
       setAuthReady(true)
     }).catch((error: unknown) => {
-      console.error('Could not restore the Supabase session.', error)
+      console.error('Could not restore the Firebase session.', error)
       if (!mounted || sessionUpdatedByListener) return
       setAuthSession(null)
       setAuthReady(true)
@@ -373,7 +377,7 @@ function AppRoutes() {
     }
   }, [])
 
-  // Hydrate FreelanceFlow projects, tasks, and clients when authenticated via Supabase.
+  // Hydrate FreelanceFlow projects, tasks, and clients when authenticated via Firebase.
   useEffect(() => {
     if (!isAuthenticated) {
       return
@@ -1140,7 +1144,7 @@ function AppRoutes() {
     if (signingOut) return
     setSigningOut(true)
     try {
-      await supabaseAuth.signOut()
+      await firebaseAuth.signOut()
       setAuthSession(null)
       authenticatedUserId.current = null
       setStore(emptyStore())
@@ -2544,7 +2548,7 @@ function AuthPage({
   theme: 'dark' | 'light'
   toggleTheme: () => void
   navigateTo: (path: string) => void
-  onAuthenticated: (session: Session) => void
+  onAuthenticated: (session: AuthSession) => void
 }) {
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
@@ -2561,14 +2565,68 @@ function AuthPage({
   const setMessageKind = (kind: 'error' | 'success') => setMessageState((current) => ({ ...current, mode, kind }))
   const [showPassword, setShowPassword] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+  const [showResend, setShowResend] = useState(false)
+  const [resending, setResending] = useState(false)
   const signup = mode === 'signup'
 
   const switchMode = (nextMode: 'login' | 'signup') => {
     setPassword('')
     setConfirmPassword('')
     setShowPassword(false)
+    setShowResend(false)
     setMessageState({ mode: nextMode, text: '', kind: 'error' })
     navigateTo(`/auth?mode=${nextMode}`)
+  }
+
+  const resendVerification = async () => {
+    if (resending || submitting) return
+    if (!email.trim() || !password) {
+      setMessageKind('error')
+      setMessage('Enter your email address and password to resend the verification email.')
+      return
+    }
+    setResending(true)
+    try {
+      const result = await firebaseAuth.resendVerificationEmail(email.trim(), password)
+      if (result === 'already-verified') {
+        setShowResend(false)
+        setMessageKind('success')
+        setMessage('Your email is already verified. You can sign in now.')
+      } else {
+        setMessageKind('success')
+        setMessage('Verification email sent. Please check your inbox.')
+      }
+    } catch (error) {
+      setMessageKind('error')
+      setMessage(getAuthErrorMessage(error, 'Unable to resend verification email. Please try again.'))
+    } finally {
+      setResending(false)
+    }
+  }
+
+  const checkVerifiedAndSignIn = async () => {
+    if (submitting || resending) return
+    if (!email.trim() || !password) {
+      setMessageKind('error')
+      setMessage('Enter your email address and password to check verification and sign in.')
+      return
+    }
+    setSubmitting(true)
+    setMessage('')
+    try {
+      const session = await firebaseAuth.signIn(email.trim(), password)
+      setShowResend(false)
+      onAuthenticated(session)
+      navigateTo('/dashboard')
+    } catch (error) {
+      if (error instanceof EmailNotVerifiedError) {
+        setShowResend(true)
+      }
+      setMessageKind('error')
+      setMessage(getAuthErrorMessage(error, 'Unable to sign in. Please try again.'))
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   const submit = async (event: FormEvent) => {
@@ -2586,32 +2644,31 @@ function AuthPage({
       return
     }
 
-    if (!isSupabaseConfigured) {
+    if (!isFirebaseConfigured) {
       setMessageKind('error')
-      setMessage('Account access is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to enable sign in and sign up.')
+      setMessage('Account access is not configured. Set the VITE_FIREBASE_* environment variables to enable sign in and sign up.')
       return
     }
 
     setSubmitting(true)
     setMessage('')
+    setShowResend(false)
     try {
       if (signup) {
-        const session = await supabaseAuth.signUp(email.trim(), password, name.trim())
-        if (session) {
-          onAuthenticated(session)
-          navigateTo('/dashboard')
-        } else {
-          setPassword('')
-          setConfirmPassword('')
-          setMessageKind('success')
-          setMessage('Account created. Check your email to confirm your address before signing in.')
-        }
+        await firebaseAuth.signUp(email.trim(), password, name.trim())
+        setConfirmPassword('')
+        setShowResend(true)
+        setMessageKind('success')
+        setMessage('Account created. Please verify your email before logging in.')
       } else {
-        const session = await supabaseAuth.signIn(email.trim(), password)
+        const session = await firebaseAuth.signIn(email.trim(), password)
         onAuthenticated(session)
         navigateTo('/dashboard')
       }
     } catch (error) {
+      if (error instanceof EmailNotVerifiedError) {
+        setShowResend(true)
+      }
       setMessageKind('error')
       setMessage(getAuthErrorMessage(error, signup ? 'Unable to create account. Please try again.' : 'Unable to sign in. Please try again.'))
     } finally {
@@ -2848,10 +2905,10 @@ function AuthPage({
               </label>
             )}
 
-            {!isSupabaseConfigured && (
+            {!isFirebaseConfigured && (
               <p role="alert" className="auth-message">
                 <Icon name="help" size={15} />
-                Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to enable account access.
+                Firebase Authentication is not configured. Set the VITE_FIREBASE_* environment variables to enable account access.
               </p>
             )}
 
@@ -2862,7 +2919,28 @@ function AuthPage({
               </p>
             )}
 
-            <button type="submit" className="btn btn-white auth-submit" disabled={submitting || !isSupabaseConfigured}>
+            {showResend && isFirebaseConfigured && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-quiet"
+                  disabled={resending || submitting}
+                  onClick={resendVerification}
+                >
+                  {resending ? 'Resending verification email...' : 'Resend verification email'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-quiet"
+                  disabled={resending || submitting}
+                  onClick={checkVerifiedAndSignIn}
+                >
+                  Already verified? Sign in again
+                </button>
+              </>
+            )}
+
+            <button type="submit" className="btn btn-white auth-submit" disabled={submitting || !isFirebaseConfigured}>
               {submitting ? (signup ? 'Creating account...' : 'Signing in...') : (signup ? 'Sign Up' : 'Sign In')} <Icon name="arrow" size={16} />
             </button>
           </form>

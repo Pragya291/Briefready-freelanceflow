@@ -1,18 +1,15 @@
 import type { Project, ProjectStatus, Task, TaskPriority, TaskStatus } from '../utils/demoData'
-import { isSupabaseConfigured, supabase } from './api'
+import { api } from './api'
+import { firebaseAuthClient, isFirebaseConfigured } from './firebase'
 
 /**
  * Exact TypeScript mirrors of FreelanceFlow backend schemas in
- * backend/app/schemas/resources.py and database/schema.sql.
+ * backend/app/schemas/resources.py.
  *
- * NOTE: In the current backend repository, backend/app/api/routes/
- * (projects.py, tasks.py, clients.py, auth.py) are empty and not mounted
- * in backend/app/main.py. When Supabase is configured and a user is
- * authenticated, these methods operate directly against the RLS-enforced
- * Supabase tables defined in database/schema.sql so no fake REST routes
- * are called and no backend files are modified.
+ * Requests are sent through the authenticated FastAPI backend using
+ * Firebase ID tokens (Authorization: Bearer <firebase-id-token>).
  */
-export const isRestProjectsApiMounted = false
+export const isRestProjectsApiMounted = true
 
 export type BackendProjectStatus = 'ACTIVE' | 'COMPLETED' | 'ON_HOLD'
 export type BackendTaskStatus = 'TODO' | 'IN_PROGRESS' | 'COMPLETED'
@@ -101,68 +98,26 @@ export type TaskCreate = {
 
 export type TaskPatch = Partial<Omit<TaskCreate, 'project_id'>>
 
-const CLIENT_FIELDS = 'id,user_id,name,company,email,phone,address,default_hourly_rate,notes,created_at,updated_at'
-const PROJECT_FIELDS = 'id,user_id,client_id,name,description,status,budget,hourly_rate,start_date,deadline,shared_with_client,created_at,updated_at'
-const TASK_FIELDS = 'id,user_id,project_id,title,description,status,priority,due_date,client_visible,phase,created_at,updated_at'
-
-function requireSupabase() {
-  if (!isSupabaseConfigured || !supabase) {
-    throw new Error('FreelanceFlow database is not configured. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to connect.')
-  }
-  return supabase
-}
-
-async function requireAuthenticatedUserId(): Promise<string> {
-  const client = requireSupabase()
-  const { data, error } = await client.auth.getUser()
-  if (error || !data.user?.id) {
-    throw new Error('Please sign in to access your FreelanceFlow workspace.')
-  }
-  return data.user.id
-}
-
 export async function isFreelanceFlowBackendReady(): Promise<boolean> {
-  if (!isSupabaseConfigured || !supabase) return false
-  try {
-    const { data } = await supabase.auth.getSession()
-    return Boolean(data.session?.access_token && data.session.user?.id)
-  } catch {
-    return false
-  }
+  if (!isFirebaseConfigured || !firebaseAuthClient) return false
+  const user = firebaseAuthClient.currentUser
+  return Boolean(user && user.emailVerified)
 }
 
 // --- Clients ---
 
 export async function listClients(limit = 50, offset = 0): Promise<ClientRecord[]> {
-  const client = requireSupabase()
-  const userId = await requireAuthenticatedUserId()
-  const { data, error } = await client
-    .from('clients')
-    .select(CLIENT_FIELDS)
-    .eq('user_id', userId)
-    .order('created_at', { ascending: false })
-    .range(offset, offset + limit - 1)
-  if (error) throw new Error(error.message || 'Unable to load clients.')
-  return (data ?? []) as ClientRecord[]
+  const { data } = await api.get<ClientRecord[]>('/api/clients', { params: { limit, offset } })
+  return Array.isArray(data) ? data : []
 }
 
 export async function getClient(clientId: string): Promise<ClientRecord> {
-  const client = requireSupabase()
-  const userId = await requireAuthenticatedUserId()
-  const { data, error } = await client
-    .from('clients')
-    .select(CLIENT_FIELDS)
-    .eq('id', clientId)
-    .eq('user_id', userId)
-    .single()
-  if (error || !data) throw new Error(error?.message || 'Client not found.')
-  return data as ClientRecord
+  const { data } = await api.get<ClientRecord>(`/api/clients/${encodeURIComponent(clientId)}`)
+  return data
 }
 
 export async function createClient(payload: ClientCreate): Promise<ClientRecord> {
-  const client = requireSupabase()
-  await requireAuthenticatedUserId()
-  const body = {
+  const body: ClientCreate = {
     name: payload.name.trim(),
     ...(payload.company !== undefined ? { company: payload.company } : {}),
     ...(payload.email !== undefined ? { email: payload.email } : {}),
@@ -171,57 +126,29 @@ export async function createClient(payload: ClientCreate): Promise<ClientRecord>
     default_hourly_rate: payload.default_hourly_rate ?? 0,
     ...(payload.notes !== undefined ? { notes: payload.notes } : {}),
   }
-  const { data, error } = await client.from('clients').insert(body).select(CLIENT_FIELDS).single()
-  if (error || !data) throw new Error(error?.message || 'Unable to create client.')
-  return data as ClientRecord
+  const { data } = await api.post<ClientRecord>('/api/clients', body)
+  return data
 }
 
 export async function updateClient(clientId: string, payload: ClientPatch): Promise<ClientRecord> {
-  const client = requireSupabase()
-  const userId = await requireAuthenticatedUserId()
-  const { data, error } = await client
-    .from('clients')
-    .update(payload)
-    .eq('id', clientId)
-    .eq('user_id', userId)
-    .select(CLIENT_FIELDS)
-    .single()
-  if (error || !data) throw new Error(error?.message || 'Unable to update client.')
-  return data as ClientRecord
+  const { data } = await api.patch<ClientRecord>(`/api/clients/${encodeURIComponent(clientId)}`, payload)
+  return data
 }
 
 // --- Projects ---
 
 export async function listProjects(limit = 50, offset = 0): Promise<ProjectRecord[]> {
-  const client = requireSupabase()
-  const userId = await requireAuthenticatedUserId()
-  const { data, error } = await client
-    .from('projects')
-    .select(PROJECT_FIELDS)
-    .eq('user_id', userId)
-    .order('created_at', { ascending: false })
-    .range(offset, offset + limit - 1)
-  if (error) throw new Error(error.message || 'Unable to load projects.')
-  return (data ?? []) as ProjectRecord[]
+  const { data } = await api.get<ProjectRecord[]>('/api/projects', { params: { limit, offset } })
+  return Array.isArray(data) ? data : []
 }
 
 export async function getProject(projectId: string): Promise<ProjectRecord> {
-  const client = requireSupabase()
-  const userId = await requireAuthenticatedUserId()
-  const { data, error } = await client
-    .from('projects')
-    .select(PROJECT_FIELDS)
-    .eq('id', projectId)
-    .eq('user_id', userId)
-    .single()
-  if (error || !data) throw new Error(error?.message || 'Project not found.')
-  return data as ProjectRecord
+  const { data } = await api.get<ProjectRecord>(`/api/projects/${encodeURIComponent(projectId)}`)
+  return data
 }
 
 export async function createProjectRecord(payload: ProjectCreate): Promise<ProjectRecord> {
-  const client = requireSupabase()
-  await requireAuthenticatedUserId()
-  const body = {
+  const body: ProjectCreate = {
     client_id: payload.client_id,
     name: payload.name.trim(),
     description: payload.description ?? null,
@@ -232,58 +159,31 @@ export async function createProjectRecord(payload: ProjectCreate): Promise<Proje
     deadline: payload.deadline ?? null,
     shared_with_client: payload.shared_with_client ?? false,
   }
-  const { data, error } = await client.from('projects').insert(body).select(PROJECT_FIELDS).single()
-  if (error || !data) throw new Error(error?.message || 'Unable to create project.')
-  return data as ProjectRecord
+  const { data } = await api.post<ProjectRecord>('/api/projects', body)
+  return data
 }
 
 export async function updateProjectRecord(projectId: string, payload: ProjectPatch): Promise<ProjectRecord> {
-  const client = requireSupabase()
-  const userId = await requireAuthenticatedUserId()
-  const { data, error } = await client
-    .from('projects')
-    .update(payload)
-    .eq('id', projectId)
-    .eq('user_id', userId)
-    .select(PROJECT_FIELDS)
-    .single()
-  if (error || !data) throw new Error(error?.message || 'Unable to update project.')
-  return data as ProjectRecord
+  const { data } = await api.patch<ProjectRecord>(`/api/projects/${encodeURIComponent(projectId)}`, payload)
+  return data
 }
 
 // --- Tasks ---
 
 export async function listTasks(projectId?: string, limit = 100, offset = 0): Promise<TaskRecord[]> {
-  const client = requireSupabase()
-  const userId = await requireAuthenticatedUserId()
-  let query = client
-    .from('tasks')
-    .select(TASK_FIELDS)
-    .eq('user_id', userId)
-    .order('created_at', { ascending: false })
-  if (projectId) query = query.eq('project_id', projectId)
-  const { data, error } = await query.range(offset, offset + limit - 1)
-  if (error) throw new Error(error.message || 'Unable to load tasks.')
-  return (data ?? []) as TaskRecord[]
+  const params: Record<string, string | number> = { limit, offset }
+  if (projectId) params.project_id = projectId
+  const { data } = await api.get<TaskRecord[]>('/api/tasks', { params })
+  return Array.isArray(data) ? data : []
 }
 
 export async function getTask(taskId: string): Promise<TaskRecord> {
-  const client = requireSupabase()
-  const userId = await requireAuthenticatedUserId()
-  const { data, error } = await client
-    .from('tasks')
-    .select(TASK_FIELDS)
-    .eq('id', taskId)
-    .eq('user_id', userId)
-    .single()
-  if (error || !data) throw new Error(error?.message || 'Task not found.')
-  return data as TaskRecord
+  const { data } = await api.get<TaskRecord>(`/api/tasks/${encodeURIComponent(taskId)}`)
+  return data
 }
 
 export async function createTaskRecord(payload: TaskCreate): Promise<TaskRecord> {
-  const client = requireSupabase()
-  await requireAuthenticatedUserId()
-  const body = {
+  const body: TaskCreate = {
     project_id: payload.project_id,
     title: payload.title.trim(),
     description: payload.description ?? null,
@@ -292,30 +192,17 @@ export async function createTaskRecord(payload: TaskCreate): Promise<TaskRecord>
     due_date: payload.due_date ?? null,
     client_visible: payload.client_visible ?? false,
   }
-  const { data, error } = await client.from('tasks').insert(body).select(TASK_FIELDS).single()
-  if (error || !data) throw new Error(error?.message || 'Unable to create task.')
-  return data as TaskRecord
+  const { data } = await api.post<TaskRecord>('/api/tasks', body)
+  return data
 }
 
 export async function updateTaskRecord(taskId: string, payload: TaskPatch): Promise<TaskRecord> {
-  const client = requireSupabase()
-  const userId = await requireAuthenticatedUserId()
-  const { data, error } = await client
-    .from('tasks')
-    .update(payload)
-    .eq('id', taskId)
-    .eq('user_id', userId)
-    .select(TASK_FIELDS)
-    .single()
-  if (error || !data) throw new Error(error?.message || 'Unable to update task.')
-  return data as TaskRecord
+  const { data } = await api.patch<TaskRecord>(`/api/tasks/${encodeURIComponent(taskId)}`, payload)
+  return data
 }
 
 export async function deleteTaskRecord(taskId: string): Promise<void> {
-  const client = requireSupabase()
-  const userId = await requireAuthenticatedUserId()
-  const { error } = await client.from('tasks').delete().eq('id', taskId).eq('user_id', userId)
-  if (error) throw new Error(error.message || 'Unable to delete task.')
+  await api.delete(`/api/tasks/${encodeURIComponent(taskId)}`, { params: { confirm: true } })
 }
 
 // --- Mappers between backend enums/records and frontend UI types ---

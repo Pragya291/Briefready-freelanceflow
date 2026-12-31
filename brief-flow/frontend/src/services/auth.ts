@@ -1,12 +1,42 @@
-import type { Session } from '@supabase/supabase-js'
-import { supabase } from './api'
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  sendEmailVerification,
+  signInWithEmailAndPassword,
+  signOut,
+  updateProfile,
+  type User,
+} from 'firebase/auth'
+import { firebaseAuthClient } from './firebase'
+
+export interface AuthUser {
+  id: string
+  email: string | null
+  displayName: string | null
+  emailVerified: boolean
+}
+
+export interface AuthSession {
+  accessToken: string
+  user: AuthUser
+}
 
 export interface AuthAdapter {
-  getSession(): Promise<Session | null>
-  signUp(email: string, password: string, name: string): Promise<Session | null>
-  signIn(email: string, password: string): Promise<Session>
+  getSession(): Promise<AuthSession | null>
+  signUp(email: string, password: string, name: string): Promise<null>
+  signIn(email: string, password: string): Promise<AuthSession>
+  resendVerificationEmail(email: string, password: string): Promise<'sent' | 'already-verified'>
   signOut(): Promise<void>
-  onAuthStateChange(callback: (session: Session | null) => void): () => void
+  onAuthStateChange(callback: (session: AuthSession | null) => void): () => void
+}
+
+export class EmailNotVerifiedError extends Error {
+  readonly code = 'auth/email-not-verified'
+
+  constructor(message = 'Please verify your email before signing in.') {
+    super(message)
+    this.name = 'EmailNotVerifiedError'
+  }
 }
 
 export type AuthFormValues = {
@@ -14,6 +44,24 @@ export type AuthFormValues = {
   email: string
   password: string
   confirmPassword: string
+}
+
+function getActionCodeSettings() {
+  if (typeof window === 'undefined') return undefined
+  return { url: `${window.location.origin}/auth?mode=login` }
+}
+
+async function toAuthSession(user: User, forceRefresh = false): Promise<AuthSession> {
+  const accessToken = await user.getIdToken(forceRefresh)
+  return {
+    accessToken,
+    user: {
+      id: user.uid,
+      email: user.email,
+      displayName: user.displayName,
+      emailVerified: user.emailVerified,
+    },
+  }
 }
 
 export function validateAuthForm(mode: 'signIn' | 'signUp', values: AuthFormValues): string | null {
@@ -28,7 +76,15 @@ export function validateAuthForm(mode: 'signIn' | 'signUp', values: AuthFormValu
   return null
 }
 
+function extractErrorCode(error: unknown): string {
+  if (typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string') {
+    return error.code.toLowerCase()
+  }
+  return ''
+}
+
 export function getAuthErrorMessage(error: unknown, fallback: string): string {
+  const code = extractErrorCode(error)
   const message =
     error instanceof Error
       ? error.message
@@ -37,64 +93,140 @@ export function getAuthErrorMessage(error: unknown, fallback: string): string {
         : ''
   const normalized = message.toLowerCase()
 
-  if (/invalid login credentials|invalid (email|password)|incorrect password|user not found/.test(normalized)) {
+  if (
+    code === 'auth/email-not-verified' ||
+    /email not confirmed|verify your email/.test(normalized)
+  ) {
+    return 'Please verify your email before signing in.'
+  }
+  if (
+    code === 'auth/invalid-credential' ||
+    code === 'auth/wrong-password' ||
+    code === 'auth/user-not-found' ||
+    /invalid login credentials|invalid (email|password)|incorrect password|user not found/.test(normalized)
+  ) {
     return 'Invalid email or password.'
   }
-  if (/email not confirmed|confirm your email/.test(normalized)) {
-    return 'Confirm your email address before signing in. Check your inbox for the verification link.'
+  if (code === 'auth/invalid-email') {
+    return 'Enter a valid email address.'
   }
-  if (/already registered|already exists|email.*already/.test(normalized)) {
+  if (code === 'auth/email-already-in-use' || /already registered|already exists|email.*already/.test(normalized)) {
     return 'An account with this email already exists. Sign in instead.'
   }
-  if (/rate limit|too many requests/.test(normalized)) {
+  if (code === 'auth/weak-password') {
+    return 'Your password must be at least 8 characters.'
+  }
+  if (code === 'auth/user-disabled') {
+    return 'This account has been disabled. Contact support for help.'
+  }
+  if (code === 'auth/too-many-requests' || /rate limit|too many requests/.test(normalized)) {
     return 'Too many attempts. Please wait a minute and try again.'
   }
-  if (/failed to fetch|networkerror|network request failed/.test(normalized)) {
+  if (code === 'auth/network-request-failed' || /failed to fetch|networkerror|network request failed/.test(normalized)) {
     return 'Unable to reach the authentication service. Check your connection and try again.'
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return 'Email/Password authentication is not enabled in Firebase Console.'
+  }
+  if (code === 'auth/unauthorized-continue-uri') {
+    return 'This app domain is not authorized in Firebase Console (Authentication → Settings → Authorized domains).'
+  }
+  if (code === 'auth/invalid-continue-uri' || code === 'auth/missing-continue-uri') {
+    return 'The email verification redirect URL is invalid. Check your Firebase configuration.'
   }
   return message || fallback
 }
 
-export const supabaseAuth: AuthAdapter = {
+function requireFirebaseAuth() {
+  if (!firebaseAuthClient) {
+    throw new Error('Firebase is not configured.')
+  }
+  return firebaseAuthClient
+}
+
+export const firebaseAuth: AuthAdapter = {
   async getSession() {
-    if (!supabase) throw new Error('Supabase is not configured.')
-    const { data, error } = await supabase.auth.getSession()
-    if (error) throw error
-    return data.session
-  },
-  async signUp(email, password, name) {
-    if (!supabase) throw new Error('Supabase is not configured.')
-    const { data, error } = await supabase.auth.signUp({
-      email: email.trim(),
-      password,
-      options: {
-        data: { full_name: name.trim() },
-        ...(typeof window !== 'undefined'
-          ? { emailRedirectTo: `${window.location.origin}/auth?mode=login` }
-          : {}),
-      },
-    })
-    if (error) throw error
-    if (!data.session && Array.isArray(data.user?.identities) && data.user.identities.length === 0) {
-      throw new Error('An account with this email already exists. Sign in instead.')
+    const auth = requireFirebaseAuth()
+    if (typeof auth.authStateReady === 'function') {
+      await auth.authStateReady()
     }
-    return data.session
+    const user = auth.currentUser
+    if (!user) return null
+    await user.reload()
+    const refreshedUser = auth.currentUser ?? user
+    if (!refreshedUser.emailVerified) {
+      await signOut(auth)
+      return null
+    }
+    return toAuthSession(refreshedUser)
   },
+
+  async signUp(email, password, name) {
+    const auth = requireFirebaseAuth()
+    const credential = await createUserWithEmailAndPassword(auth, email.trim(), password)
+    try {
+      const displayName = name.trim()
+      if (displayName) {
+        await updateProfile(credential.user, { displayName })
+      }
+      await sendEmailVerification(credential.user, getActionCodeSettings())
+    } finally {
+      // Never leave an unverified user signed in after registration.
+      await signOut(auth)
+    }
+    return null
+  },
+
   async signIn(email, password) {
-    if (!supabase) throw new Error('Supabase is not configured.')
-    const { data, error } = await supabase.auth.signInWithPassword({ email: email.trim(), password })
-    if (error) throw error
-    if (!data.session) throw new Error('Confirm your email address before signing in.')
-    return data.session
+    const auth = requireFirebaseAuth()
+    const credential = await signInWithEmailAndPassword(auth, email.trim(), password)
+    await credential.user.reload()
+    const refreshedUser = auth.currentUser ?? credential.user
+    if (!refreshedUser.emailVerified) {
+      await signOut(auth)
+      throw new EmailNotVerifiedError()
+    }
+    // Force-refresh the ID token so the backend sees email_verified: true immediately.
+    return toAuthSession(refreshedUser, true)
   },
+
+  async resendVerificationEmail(email, password) {
+    const auth = requireFirebaseAuth()
+    const normalizedEmail = email.trim().toLowerCase()
+    const current = auth.currentUser
+    const user =
+      current && current.email?.toLowerCase() === normalizedEmail
+        ? current
+        : (await signInWithEmailAndPassword(auth, email.trim(), password)).user
+    try {
+      await user.reload()
+      const refreshedUser = auth.currentUser ?? user
+      if (refreshedUser.emailVerified) {
+        return 'already-verified'
+      }
+      await sendEmailVerification(refreshedUser, getActionCodeSettings())
+      return 'sent'
+    } finally {
+      // Keep unverified users signed out until they click the verification link.
+      await signOut(auth)
+    }
+  },
+
   async signOut() {
-    if (!supabase) throw new Error('Supabase is not configured.')
-    const { error } = await supabase.auth.signOut()
-    if (error) throw error
+    const auth = requireFirebaseAuth()
+    await signOut(auth)
   },
+
   onAuthStateChange(callback) {
-    if (!supabase) throw new Error('Supabase is not configured.')
-    const { data } = supabase.auth.onAuthStateChange((_event, session) => callback(session))
-    return () => data.subscription.unsubscribe()
+    const auth = requireFirebaseAuth()
+    return onAuthStateChanged(auth, (user) => {
+      if (!user || !user.emailVerified) {
+        callback(null)
+        return
+      }
+      void toAuthSession(user)
+        .then((session) => callback(session))
+        .catch(() => callback(null))
+    })
   },
 }
