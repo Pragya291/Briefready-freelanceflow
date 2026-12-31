@@ -652,7 +652,11 @@ class BriefService:
             client=opts.client or opts.client_name,
             status=opts.status,
         )
-        prepared = self.prepare_project_from_brief(brief_id, prep_request)
+        prepared = self.prepare_project_from_brief(
+            brief_id,
+            prep_request,
+            owner_id=str(workspace.user.user_id),
+        )
 
         project_name = (prepared.project_name or "").strip()
         if not project_name:
@@ -734,7 +738,11 @@ class BriefService:
             ) from exc
 
         try:
-            updated_brief = self.update_brief(brief.id, BriefUpdateRequest(status="converted"))
+            updated_brief = self.update_brief(
+                brief.id,
+                BriefUpdateRequest(status="converted"),
+                owner_id=str(workspace.user.user_id),
+            )
         except Exception:
             try:
                 workspace.delete_project(project_id, confirm=True)

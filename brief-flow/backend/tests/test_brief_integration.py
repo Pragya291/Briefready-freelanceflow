@@ -457,7 +457,9 @@ class BriefFreelanceFlowIntegrationTests(unittest.TestCase):
         # Brief remains approved
         self.assertEqual(client.get(f"/api/brief/{brief_id}").json()["status"], "approved")
 
-    def test_auth_dependency_requires_bearer_and_verifies_supabase_session(self) -> None:
+    def test_auth_dependency_requires_bearer_and_verifies_firebase_session(self) -> None:
+        from app.core.firebase import FirebaseAuthError, FirebaseUser
+
         service = BriefService(store=self.store)
         self.app.dependency_overrides[get_brief_service] = lambda: service
         client = TestClient(self.app, raise_server_exceptions=False)
@@ -466,34 +468,43 @@ class BriefFreelanceFlowIntegrationTests(unittest.TestCase):
         unauth_res = client.post("/api/brief/any-id/create-project")
         self.assertEqual(unauth_res.status_code, 401)
 
-        # Missing Supabase config -> 503
-        with patch.dict(os.environ, {"SUPABASE_URL": "", "SUPABASE_PUBLISHABLE_KEY": ""}, clear=False):
-            no_cfg_res = client.post(
-                "/api/brief/any-id/create-project",
-                headers={"Authorization": "Bearer user-jwt-token"},
-            )
-            self.assertEqual(no_cfg_res.status_code, 503)
-
-        # Valid mocked Supabase auth + role lookup resolves Workspace
-        fake_supabase = SimpleNamespace(
-            auth=SimpleNamespace(
-                get_user=lambda jwt: SimpleNamespace(user=SimpleNamespace(id=str(FREELANCER_ID)))
+        # Invalid Firebase token -> 401 (does not return 503 even when Supabase is unconfigured)
+        with (
+            patch.dict(os.environ, {"SUPABASE_URL": "", "SUPABASE_PUBLISHABLE_KEY": ""}, clear=False),
+            patch(
+                "app.api.dependencies.verify_firebase_id_token",
+                side_effect=FirebaseAuthError("Invalid token"),
             ),
-            postgrest=SimpleNamespace(auth=lambda token: None),
-            rpc=lambda fn, args: SimpleNamespace(execute=lambda: SimpleNamespace(data="freelancer")),
+        ):
+            invalid_res = client.post(
+                "/api/brief/any-id/create-project",
+                headers={"Authorization": "Bearer invalid-firebase-token"},
+            )
+            self.assertEqual(invalid_res.status_code, 401)
+
+        # Valid mocked Firebase user resolves Workspace even without Supabase Auth
+        firebase_user = FirebaseUser(
+            uid="firebase-uid-integration-1",
+            email="freelancer@example.com",
+            email_verified=True,
+            sign_in_provider="google.com",
         )
         with (
             patch.dict(
                 os.environ,
-                {"SUPABASE_URL": "https://example.supabase.co", "SUPABASE_PUBLISHABLE_KEY": "pub-key"},
+                {
+                    "SUPABASE_URL": "",
+                    "SUPABASE_SERVICE_ROLE_KEY": "",
+                    "BRIEFFLOW_ALLOW_SQLITE_TEST_FALLBACK": "true",
+                },
                 clear=False,
             ),
-            patch("app.api.dependencies.create_supabase_client", return_value=fake_supabase),
+            patch("app.api.dependencies.verify_firebase_id_token", return_value=firebase_user),
         ):
             # Brief does not exist -> passes auth and hits brief lookup -> 404
             auth_res = client.post(
                 "/api/brief/missing-brief/create-project",
-                headers={"Authorization": "Bearer valid-jwt-token"},
+                headers={"Authorization": "Bearer valid-firebase-token"},
             )
             self.assertEqual(auth_res.status_code, 404)
 

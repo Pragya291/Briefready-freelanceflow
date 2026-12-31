@@ -1,6 +1,5 @@
-"""Database access adapter: caller injects an already authenticated USER-scoped Supabase client.
-No API routing, key/session handling, HTTP setup, credential loading or third-party integration.
-Do not supply a service-role client. Existing Supabase RLS is the final authorization boundary.
+"""Database access adapter: caller injects a server-side Supabase client.
+All workspace queries and RPCs are explicitly scoped to the backend-verified Principal.user_id.
 """
 from __future__ import annotations
 from typing import Protocol,Any
@@ -48,7 +47,8 @@ class SupabaseRepository:
     def insert(self,table,user,payload):
         table=_table(table)
         if "user_id" in payload:raise ValidationFailed("Owner cannot be provided in payload")
-        rows=self.client.table(table).insert(payload).execute().data
+        record={**payload,"user_id":str(user.user_id)}
+        rows=self.client.table(table).insert(record).execute().data
         if not rows or len(rows)!=1:raise ValidationFailed("Database did not confirm insertion")
         return require_owner(rows[0],user)
     def update(self,table,user,record_id,payload):
@@ -62,10 +62,12 @@ class SupabaseRepository:
         rows=self.client.table(table).delete().eq("id",str(record_id)).eq("user_id",str(user.user_id)).execute().data
         if not rows or len(rows)!=1:raise NotFound("Record not found")
     def import_brief(self,user,payload):
-        result=self.client.rpc("import_briefready",payload).execute().data
+        if "_user_id" in payload:raise ValidationFailed("Owner cannot be provided in payload")
+        rpc_payload={**payload,"_user_id":str(user.user_id)}
+        result=self.client.rpc("import_briefready",rpc_payload).execute().data
         try:return str(UUID(str(result)))
         except (ValueError,TypeError):raise ValidationFailed("Database did not confirm project import")
     def list_shared(self,table,user):
         if user.role!="client" or table not in ("projects","tasks"):raise ValidationFailed("Invalid shared view")
-        # Existing secured database functions return only explicitly shared records to the authenticated client.
-        return self.client.rpc("client_"+table,{}).execute().data or []
+        # Server-side service-role RPCs require explicit backend-verified _user_id.
+        return self.client.rpc("client_"+table,{"_user_id":str(user.user_id)}).execute().data or []

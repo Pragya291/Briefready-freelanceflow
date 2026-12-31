@@ -37,4 +37,14 @@ class RepoTests(unittest.TestCase):
     def test_import_db_confirmed(self):
         c=Client(str(RID))
         self.assertEqual(SupabaseRepository(c).import_brief(self.user,{"_key":str(RID)}),str(RID))
-        self.assertIn(("rpc",("import_briefready",{"_key":str(RID)}),{}),c.operations)
+        self.assertIn(("rpc",("import_briefready",{"_key":str(RID),"_user_id":str(OWNER)}),{}),c.operations)
+    def test_import_untrusted_user_id_rejected(self):
+        c=Client(str(RID))
+        with self.assertRaises(ValidationFailed):
+            SupabaseRepository(c).import_brief(self.user,{"_key":str(RID),"_user_id":str(OTHER)})
+    def test_list_shared_passes_verified_user_id(self):
+        client_user=Principal(user_id=OWNER,role="client")
+        c=Client([{"id":str(RID)}])
+        rows=SupabaseRepository(c).list_shared("projects",client_user)
+        self.assertEqual(len(rows),1)
+        self.assertIn(("rpc",("client_projects",{"_user_id":str(OWNER)}),{}),c.operations)
