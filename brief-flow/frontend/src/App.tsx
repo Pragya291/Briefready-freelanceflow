@@ -240,7 +240,10 @@ function AppRoutes() {
   const [settingsSaved, setSettingsSaved] = useState(false)
   const [now, setNow] = useState(() => Date.now())
 
-  const isAuthenticated = Boolean(authSession?.accessToken && authSession.user.emailVerified)
+  const isAuthenticated = Boolean(
+    authSession?.accessToken &&
+      (authSession.user.emailVerified || authSession.user.providerId === 'google.com'),
+  )
   const activeAccountName =
     authSession?.user?.displayName ||
     authSession?.user?.email?.split('@')[0] ||
@@ -2537,6 +2540,29 @@ function BriefStepper({ step }: { step: 1 | 2 | 3 | 4 }) {
   )
 }
 
+function GoogleIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.09.73-2.48 1.16-4.22 1.16-3.24 0-5.99-2.19-6.97-5.13H1.02v3.14C3.03 21.15 7.21 24 12 24Z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.03 14.02c-.25-.73-.39-1.52-.39-2.32 0-.8.14-1.59.39-2.32V6.24H1.02C.37 7.53 0 8.98 0 11.7c0 2.72.37 4.17 1.02 5.46l4.01-3.14Z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.75c1.8 0 3.41.62 4.68 1.83l3.51-3.51C18.07 1.19 15.3 0 12 0 7.21 0 3.03 2.85 1.02 6.84l4.01 3.14C6.01 7.04 8.76 4.75 12 4.75Z"
+      />
+    </svg>
+  )
+}
+
 function AuthPage({
   mode,
   theme,
@@ -2565,6 +2591,7 @@ function AuthPage({
   const setMessageKind = (kind: 'error' | 'success') => setMessageState((current) => ({ ...current, mode, kind }))
   const [showPassword, setShowPassword] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+  const [googleSubmitting, setGoogleSubmitting] = useState(false)
   const [showResend, setShowResend] = useState(false)
   const [resending, setResending] = useState(false)
   const signup = mode === 'signup'
@@ -2673,6 +2700,28 @@ function AuthPage({
       setMessage(getAuthErrorMessage(error, signup ? 'Unable to create account. Please try again.' : 'Unable to sign in. Please try again.'))
     } finally {
       setSubmitting(false)
+    }
+  }
+
+  const handleGoogleSignIn = async () => {
+    if (submitting || resending || googleSubmitting) return
+    if (!isFirebaseConfigured) {
+      setMessageKind('error')
+      setMessage('Account access is not configured. Set the VITE_FIREBASE_* environment variables to enable sign in and sign up.')
+      return
+    }
+    setGoogleSubmitting(true)
+    setMessage('')
+    setShowResend(false)
+    try {
+      const session = await firebaseAuth.signInWithGoogle()
+      onAuthenticated(session)
+      navigateTo('/dashboard')
+    } catch (error) {
+      setMessageKind('error')
+      setMessage(getAuthErrorMessage(error, 'Unable to sign in with Google. Please try again.'))
+    } finally {
+      setGoogleSubmitting(false)
     }
   }
 
@@ -2940,10 +2989,24 @@ function AuthPage({
               </>
             )}
 
-            <button type="submit" className="btn btn-white auth-submit" disabled={submitting || !isFirebaseConfigured}>
+            <button type="submit" className="btn btn-white auth-submit" disabled={submitting || googleSubmitting || !isFirebaseConfigured}>
               {submitting ? (signup ? 'Creating account...' : 'Signing in...') : (signup ? 'Sign Up' : 'Sign In')} <Icon name="arrow" size={16} />
             </button>
           </form>
+
+          <div className="auth-divider" role="separator" aria-label="or">
+            <span>OR</span>
+          </div>
+
+          <button
+            type="button"
+            className="btn auth-google-btn"
+            disabled={submitting || googleSubmitting || !isFirebaseConfigured}
+            onClick={handleGoogleSignIn}
+          >
+            <GoogleIcon />
+            <span>{googleSubmitting ? 'Signing in with Google...' : 'Continue with Google'}</span>
+          </button>
 
           <div className="auth-signup-row">
             {signup ? (

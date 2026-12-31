@@ -1,10 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const firebaseAuthMocks = vi.hoisted(() => ({
+  GoogleAuthProvider: vi.fn(function GoogleAuthProviderMock() {
+    return { providerId: 'google.com' }
+  }),
   createUserWithEmailAndPassword: vi.fn(),
   onAuthStateChanged: vi.fn(),
   sendEmailVerification: vi.fn(),
   signInWithEmailAndPassword: vi.fn(),
+  signInWithPopup: vi.fn(),
   signOut: vi.fn(),
   updateProfile: vi.fn(),
 }))
@@ -186,5 +190,105 @@ describe('authentication form validation', () => {
     expect(result).toBe('already-verified')
     expect(firebaseAuthMocks.sendEmailVerification).not.toHaveBeenCalled()
     expect(firebaseAuthMocks.signOut).toHaveBeenCalledTimes(1)
+  })
+
+  it('signs out cleanly for logout', async () => {
+    firebaseAuthMocks.signOut.mockResolvedValue(undefined)
+
+    await firebaseAuth.signOut()
+
+    expect(firebaseAuthMocks.signOut).toHaveBeenCalledWith(mockAuthState)
+  })
+})
+
+describe('Google authentication', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockAuthState.currentUser = null
+  })
+
+  it('initializes GoogleAuthProvider, signs in with popup, reloads user, and gets a fresh ID token', async () => {
+    const googleUser = {
+      uid: 'g1',
+      email: 'alex.google@example.com',
+      displayName: 'Alex Google',
+      emailVerified: true,
+      providerData: [{ providerId: 'google.com' }],
+      reload: vi.fn().mockResolvedValue(undefined),
+      getIdToken: vi.fn().mockResolvedValue('fresh-google-token'),
+    }
+    mockAuthState.currentUser = googleUser
+    firebaseAuthMocks.signInWithPopup.mockResolvedValue({ user: googleUser })
+
+    const session = await firebaseAuth.signInWithGoogle()
+
+    expect(firebaseAuthMocks.GoogleAuthProvider).toHaveBeenCalledTimes(1)
+    expect(firebaseAuthMocks.signInWithPopup).toHaveBeenCalledWith(
+      mockAuthState,
+      expect.objectContaining({ providerId: 'google.com' }),
+    )
+    expect(googleUser.reload).toHaveBeenCalledTimes(1)
+    expect(googleUser.getIdToken).toHaveBeenCalledWith(true)
+    expect(firebaseAuthMocks.sendEmailVerification).not.toHaveBeenCalled()
+    expect(session).toEqual({
+      accessToken: 'fresh-google-token',
+      user: {
+        id: 'g1',
+        email: 'alex.google@example.com',
+        displayName: 'Alex Google',
+        emailVerified: true,
+        providerId: 'google.com',
+      },
+    })
+  })
+
+  it('restores Google user session and updates auth state via onAuthStateChange', async () => {
+    const googleUser = {
+      uid: 'g2',
+      email: 'restored@example.com',
+      displayName: 'Restored Google',
+      emailVerified: false,
+      providerData: [{ providerId: 'google.com' }],
+      reload: vi.fn().mockResolvedValue(undefined),
+      getIdToken: vi.fn().mockResolvedValue('restored-google-token'),
+    }
+    mockAuthState.currentUser = googleUser
+
+    const restored = await firebaseAuth.getSession()
+    expect(restored?.accessToken).toBe('restored-google-token')
+    expect(restored?.user.providerId).toBe('google.com')
+    expect(firebaseAuthMocks.signOut).not.toHaveBeenCalled()
+
+    const unsubscribe = vi.fn()
+    firebaseAuthMocks.onAuthStateChanged.mockImplementation((_auth, cb) => {
+      cb(googleUser)
+      return unsubscribe
+    })
+
+    const stateCallback = vi.fn()
+    const unsub = firebaseAuth.onAuthStateChange(stateCallback)
+    await vi.waitFor(() => {
+      expect(stateCallback).toHaveBeenCalledWith(
+        expect.objectContaining({
+          accessToken: 'restored-google-token',
+          user: expect.objectContaining({ id: 'g2', providerId: 'google.com' }),
+        }),
+      )
+    })
+    expect(unsub).toBe(unsubscribe)
+  })
+
+  it('maps Google popup and account conflict errors to clear user messages', async () => {
+    firebaseAuthMocks.signInWithPopup.mockRejectedValueOnce({ code: 'auth/popup-closed-by-user' })
+    await expect(firebaseAuth.signInWithGoogle()).rejects.toMatchObject({ code: 'auth/popup-closed-by-user' })
+
+    expect(getAuthErrorMessage({ code: 'auth/popup-closed-by-user' }, 'Google sign-in failed.'))
+      .toBe('Google sign-in was cancelled.')
+    expect(getAuthErrorMessage({ code: 'auth/popup-blocked' }, 'Google sign-in failed.'))
+      .toBe('Please allow popups to sign in with Google.')
+    expect(getAuthErrorMessage({ code: 'auth/account-exists-with-different-credential' }, 'Google sign-in failed.'))
+      .toBe('An account already exists with this email. Please sign in using your existing method.')
+    expect(getAuthErrorMessage({ code: 'auth/network-request-failed' }, 'Google sign-in failed.'))
+      .toBe('Unable to reach the authentication service. Check your connection and try again.')
   })
 })

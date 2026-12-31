@@ -1,4 +1,5 @@
 import axios, { AxiosError } from 'axios'
+import { isUserVerifiedOrGoogle } from './auth'
 import { firebaseAuthClient, isFirebaseConfigured } from './firebase'
 
 const RAW_API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.trim()
@@ -28,7 +29,7 @@ export async function getAccessToken(): Promise<string | null> {
     }
   }
   const currentUser = firebaseAuthClient?.currentUser
-  if (!currentUser || !currentUser.emailVerified) return null
+  if (!currentUser || !isUserVerifiedOrGoogle(currentUser)) return null
   try {
     return await currentUser.getIdToken()
   } catch {

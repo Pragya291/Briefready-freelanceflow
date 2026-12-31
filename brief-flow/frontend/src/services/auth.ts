@@ -1,8 +1,10 @@
 import {
+  GoogleAuthProvider,
   createUserWithEmailAndPassword,
   onAuthStateChanged,
   sendEmailVerification,
   signInWithEmailAndPassword,
+  signInWithPopup,
   signOut,
   updateProfile,
   type User,
@@ -14,6 +16,7 @@ export interface AuthUser {
   email: string | null
   displayName: string | null
   emailVerified: boolean
+  providerId?: string
 }
 
 export interface AuthSession {
@@ -25,6 +28,7 @@ export interface AuthAdapter {
   getSession(): Promise<AuthSession | null>
   signUp(email: string, password: string, name: string): Promise<null>
   signIn(email: string, password: string): Promise<AuthSession>
+  signInWithGoogle(): Promise<AuthSession>
   resendVerificationEmail(email: string, password: string): Promise<'sent' | 'already-verified'>
   signOut(): Promise<void>
   onAuthStateChange(callback: (session: AuthSession | null) => void): () => void
@@ -51,6 +55,14 @@ function getActionCodeSettings() {
   return { url: `${window.location.origin}/auth?mode=login` }
 }
 
+export function isGoogleUser(user: Pick<User, 'providerData'> | null | undefined): boolean {
+  return Boolean(user?.providerData?.some((provider) => provider.providerId === 'google.com'))
+}
+
+export function isUserVerifiedOrGoogle(user: Pick<User, 'emailVerified' | 'providerData'> | null | undefined): boolean {
+  return Boolean(user && (user.emailVerified || isGoogleUser(user)))
+}
+
 async function toAuthSession(user: User, forceRefresh = false): Promise<AuthSession> {
   const accessToken = await user.getIdToken(forceRefresh)
   return {
@@ -60,6 +72,7 @@ async function toAuthSession(user: User, forceRefresh = false): Promise<AuthSess
       email: user.email,
       displayName: user.displayName,
       emailVerified: user.emailVerified,
+      providerId: isGoogleUser(user) ? 'google.com' : user.providerData?.[0]?.providerId,
     },
   }
 }
@@ -122,6 +135,15 @@ export function getAuthErrorMessage(error: unknown, fallback: string): string {
   if (code === 'auth/too-many-requests' || /rate limit|too many requests/.test(normalized)) {
     return 'Too many attempts. Please wait a minute and try again.'
   }
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return 'Google sign-in was cancelled.'
+  }
+  if (code === 'auth/popup-blocked') {
+    return 'Please allow popups to sign in with Google.'
+  }
+  if (code === 'auth/account-exists-with-different-credential') {
+    return 'An account already exists with this email. Please sign in using your existing method.'
+  }
   if (code === 'auth/network-request-failed' || /failed to fetch|networkerror|network request failed/.test(normalized)) {
     return 'Unable to reach the authentication service. Check your connection and try again.'
   }
@@ -154,7 +176,7 @@ export const firebaseAuth: AuthAdapter = {
     if (!user) return null
     await user.reload()
     const refreshedUser = auth.currentUser ?? user
-    if (!refreshedUser.emailVerified) {
+    if (!isUserVerifiedOrGoogle(refreshedUser)) {
       await signOut(auth)
       return null
     }
@@ -190,6 +212,24 @@ export const firebaseAuth: AuthAdapter = {
     return toAuthSession(refreshedUser, true)
   },
 
+  async signInWithGoogle() {
+    const auth = requireFirebaseAuth()
+    const provider = new GoogleAuthProvider()
+    const result = await signInWithPopup(auth, provider)
+    const user = result.user
+    if (!user) {
+      throw new Error('Unable to complete Google sign-in.')
+    }
+    if (typeof user.reload === 'function') {
+      await user.reload()
+    }
+    const refreshedUser = auth.currentUser ?? user
+    if (!refreshedUser) {
+      throw new Error('Unable to complete Google sign-in.')
+    }
+    return toAuthSession(refreshedUser, true)
+  },
+
   async resendVerificationEmail(email, password) {
     const auth = requireFirebaseAuth()
     const normalizedEmail = email.trim().toLowerCase()
@@ -220,7 +260,7 @@ export const firebaseAuth: AuthAdapter = {
   onAuthStateChange(callback) {
     const auth = requireFirebaseAuth()
     return onAuthStateChanged(auth, (user) => {
-      if (!user || !user.emailVerified) {
+      if (!user || !isUserVerifiedOrGoogle(user)) {
         callback(null)
         return
       }
@@ -229,4 +269,8 @@ export const firebaseAuth: AuthAdapter = {
         .catch(() => callback(null))
     })
   },
+}
+
+export async function signInWithGoogle(): Promise<AuthSession> {
+  return firebaseAuth.signInWithGoogle()
 }
