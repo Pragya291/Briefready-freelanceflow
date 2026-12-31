@@ -193,7 +193,6 @@ function AppRoutes() {
   const [authReady, setAuthReady] = useState<boolean>(!isFirebaseConfigured)
   const [store, setStore] = useState<Store>(emptyStore)
   const authenticatedUserId = useRef<string | null>(null)
-  const projectRequestKeys = useRef<Record<string, string>>({})
   const [backendClients, setBackendClients] = useState<ClientRecord[]>([])
   const [theme, setTheme] = useState<'dark' | 'light'>(readTheme)
   const [activeProjectId, setActiveProjectId] = useState('')
@@ -259,11 +258,14 @@ function AppRoutes() {
     }
     const nextUserId = authSession?.user?.id ?? null
     if (authenticatedUserId.current === nextUserId) return
+    const previousUserId = authenticatedUserId.current
     authenticatedUserId.current = nextUserId
-    setStore(emptyStore())
-    setBackendClients([])
-    setActiveProjectId('')
-    clearStoredBackendBriefIds()
+    if (previousUserId !== null) {
+      setStore(emptyStore())
+      setBackendClients([])
+      setActiveProjectId('')
+      clearStoredBackendBriefIds()
+    }
   }, [authSession?.user?.id, isAuthenticated])
 
   const refreshFreelanceFlowWorkspace = useCallback(async () => {
@@ -284,9 +286,14 @@ function AppRoutes() {
         existing.push(mapped)
         tasksByProject.set(taskRow.project_id, existing)
       })
-      const mappedProjects = projectsData.map((projRow) =>
-        mapBackendProjectToFrontend(projRow, tasksByProject.get(projRow.id) ?? [], clientLookup),
-      )
+      const mappedProjects = projectsData.map((projRow) => {
+        const briefMatch = typeof projRow.description === 'string'
+          ? projRow.description.match(/Source Brief ID:\s*([0-9a-f-]+)/i)
+          : null
+        return mapBackendProjectToFrontend(projRow, tasksByProject.get(projRow.id) ?? [], clientLookup, {
+          briefId: briefMatch?.[1],
+        })
+      })
       setStore((prev) => ({
         ...prev,
         projects: mappedProjects,
@@ -334,8 +341,9 @@ function AppRoutes() {
     }
   }, [])
 
-  // Hydrate saved BriefReady briefs from GET /api/brief/{brief_id} on load/refresh.
+  // Hydrate saved BriefReady briefs from GET /api/brief/{brief_id} on load/refresh when authenticated.
   useEffect(() => {
+    if (!isAuthenticated && isFirebaseConfigured) return
     let cancelled = false
     const hydrateBackendBriefs = async () => {
       const health = await checkBackendHealth()
@@ -378,7 +386,7 @@ function AppRoutes() {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [isAuthenticated])
 
   // Hydrate FreelanceFlow projects, tasks, and clients when authenticated via Firebase.
   useEffect(() => {
@@ -707,8 +715,27 @@ function AppRoutes() {
   }
 
   const confirmBrief = async () => {
-    if (!activeBrief || approvingBrief) return
+    if (!activeBrief || approvingBrief || creatingProject) return
+    const existingProject = store.projects.find(
+      (p) =>
+        p.briefId === activeBrief.id ||
+        p.id === activeBrief.projectId ||
+        (activeBrief.backendId && p.description.includes(`Source Brief ID: ${activeBrief.backendId}`)),
+    )
+    if (existingProject) {
+      setActiveProjectId(existingProject.id)
+      setWorkspaceTab('Overview')
+      navigateTo('/projects/workspace')
+      return
+    }
+    if (activeBrief.backendStatus === 'converted') {
+      await refreshFreelanceFlowWorkspace()
+      setToast('This brief has already been converted into a FreelanceFlow project.')
+      return
+    }
+
     setApprovingBrief(true)
+    let approvedBrief: Brief | null = null
     try {
       const saved = activeBrief.backendId
         ? await updateBriefRecord(activeBrief.backendId, {
@@ -716,19 +743,20 @@ function AppRoutes() {
             status: 'approved',
           })
         : await saveBrief(toBriefSavePayload(activeBrief, 'approved'))
-      const mapped = toFrontendBrief(saved, activeBrief)
+      approvedBrief = toFrontendBrief(saved, activeBrief)
       setStore((prev) => ({
         ...prev,
-        briefs: prev.briefs.map((b) => (b.id === activeBrief.id ? mapped : b)),
+        briefs: prev.briefs.map((b) => (b.id === activeBrief.id ? approvedBrief! : b)),
       }))
-      setActiveBriefId(mapped.id)
-      recordActivity('approved', 'Brief approved', `${mapped.title} · ${mapped.clientName || clientName}`)
-      setToast('Brief approved. Ready to launch your FreelanceFlow project.')
+      setActiveBriefId(approvedBrief.id)
+      recordActivity('approved', 'Brief approved', `${approvedBrief.title} · ${approvedBrief.clientName || clientName}`)
     } catch (error) {
       setToast(getApiErrorMessage(error, 'Unable to approve brief. Please try again.'))
-    } finally {
       setApprovingBrief(false)
+      return
     }
+    setApprovingBrief(false)
+    await createProject(true, approvedBrief)
   }
 
   const regenerateBrief = async () => {
@@ -768,74 +796,80 @@ function AppRoutes() {
     }
   }
 
-  const createProject = async (showTransition = true) => {
-    if (!activeBrief || creatingProject) return
-    const existingProject = store.projects.find((p) => p.briefId === activeBrief.id || p.id === activeBrief.projectId)
+  const createProject = async (showTransition = true, briefOverride?: Brief) => {
+    const targetBrief = briefOverride ?? activeBrief
+    if (!targetBrief || creatingProject) return
+    const existingProject = store.projects.find(
+      (p) =>
+        p.briefId === targetBrief.id ||
+        p.id === targetBrief.projectId ||
+        (targetBrief.backendId && p.description.includes(`Source Brief ID: ${targetBrief.backendId}`)),
+    )
     if (existingProject) {
       setActiveProjectId(existingProject.id)
       setWorkspaceTab('Overview')
       navigateTo('/projects/workspace')
       return
     }
+    if (targetBrief.backendStatus === 'converted') {
+      await refreshFreelanceFlowWorkspace()
+      setToast('This brief has already been converted into a FreelanceFlow project.')
+      return
+    }
 
     setCreatingProject(true)
     try {
-      let briefId = activeBrief.backendId
-      let currentBackendStatus = activeBrief.backendStatus
+      let briefId = targetBrief.backendId
+      const currentBackendStatus = targetBrief.backendStatus
 
       if (!briefId) {
-        const saved = await saveBrief(toBriefSavePayload(activeBrief, 'approved'))
+        const saved = await saveBrief(toBriefSavePayload(targetBrief, 'approved'))
         briefId = saved.id
-        currentBackendStatus = saved.status
-        const mappedSaved = toFrontendBrief(saved, activeBrief)
+        const mappedSaved = toFrontendBrief(saved, targetBrief)
         setStore((prev) => ({
           ...prev,
-          briefs: prev.briefs.map((b) => (b.id === activeBrief.id ? mappedSaved : b)),
+          briefs: prev.briefs.map((b) => (b.id === targetBrief.id ? mappedSaved : b)),
         }))
         setActiveBriefId(saved.id)
       } else if (currentBackendStatus !== 'approved') {
         const approved = await updateBriefRecord(briefId, {
-          ...toBriefUpdatePayload(activeBrief),
+          ...toBriefUpdatePayload(targetBrief),
           status: 'approved',
         })
-        currentBackendStatus = approved.status
-        const mappedApproved = toFrontendBrief(approved, activeBrief)
+        const mappedApproved = toFrontendBrief(approved, targetBrief)
         setStore((prev) => ({
           ...prev,
-          briefs: prev.briefs.map((b) => (b.id === activeBrief.id ? mappedApproved : b)),
+          briefs: prev.briefs.map((b) => (b.id === targetBrief.id ? mappedApproved : b)),
         }))
       }
 
-      if (showTransition) setApprovalStage(1)
-      const resolvedClientName = activeBrief.clientName?.trim() || clientName.trim() || 'Demo Client'
-      const budgetMatch = activeBrief.original.match(/(?:₹|\$|€|£|INR\s*|USD\s*)\s*[0-9][0-9,]*(?:\.[0-9]+)?/i)
-      const explicitBudget = budgetMatch
-        ? Number(budgetMatch[0].replace(/[^\d.]/g, ''))
-        : Number.NaN
-      const selectedClientId = activeBrief.clientId || backendClients[0]?.id
-      if (!selectedClientId || !Number.isFinite(explicitBudget) || explicitBudget <= 0) {
-        setToast('Choose or create a client and review an explicit budget before creating the project.')
-        setCreatingProject(false)
+      const resolvedClientName = targetBrief.clientName?.trim() || clientName.trim()
+      if (!targetBrief.clientId && !resolvedClientName) {
+        setApprovalStage(null)
+        setToast('Brief approved, but a client name or client ID is required to create the FreelanceFlow project.')
         return
       }
-      const requestKey =
-        projectRequestKeys.current[briefId] ?? (projectRequestKeys.current[briefId] = crypto.randomUUID())
+
+      const budgetMatch = targetBrief.original.match(/(?:₹|\$|€|£|INR\s*|USD\s*)\s*[0-9][0-9,]*(?:\.[0-9]+)?/i)
+      const parsedBudget = budgetMatch
+        ? Number(budgetMatch[0].replace(/[^\d.]/g, ''))
+        : Number.NaN
+      const explicitBudget = Number.isFinite(parsedBudget) && parsedBudget > 0 ? parsedBudget : undefined
+
+      if (showTransition) setApprovalStage(1)
       const result = await createProjectFromBrief(briefId, {
-        project_name: activeBrief.title,
-        client_id: selectedClientId,
-        client_name: resolvedClientName,
+        project_name: targetBrief.title,
+        ...(targetBrief.clientId ? { client_id: targetBrief.clientId } : {}),
+        ...(resolvedClientName ? { client_name: resolvedClientName } : {}),
         status: 'ON_HOLD',
-        budget: explicitBudget,
-        request_key: requestKey,
-        selected_deliverable_ids: activeBrief.deliverables.map((_, index) => `d${index + 1}`),
-        edited_scope: activeBrief.confirmed.join('\n'),
-        deadline: activeBrief.deadline || null,
+        ...(explicitBudget !== undefined ? { budget: explicitBudget } : {}),
+        deadline: targetBrief.deadline || null,
       })
 
       if (showTransition) setApprovalStage(2)
       const mappedTasks = result.tasks.map((taskRow) => mapBackendTaskToFrontend(taskRow))
       const mappedProject = mapBackendProjectToFrontend(result.project, mappedTasks, undefined, {
-        clientName: resolvedClientName,
+        clientName: resolvedClientName || 'Client',
         clientEmail: clientEmail || '',
         briefId,
       })
@@ -845,7 +879,7 @@ function AppRoutes() {
       setStore((prev) => ({
         ...prev,
         briefs: prev.briefs.map((b) =>
-          b.id === activeBrief.id || b.backendId === briefId
+          b.id === targetBrief.id || b.backendId === briefId
             ? {
                 ...b,
                 id: briefId,
@@ -871,20 +905,29 @@ function AppRoutes() {
         ].slice(0, 12),
       }))
 
+      await refreshFreelanceFlowWorkspace()
+
       if (showTransition) {
         window.setTimeout(() => setApprovalStage(3), 260)
         window.setTimeout(() => setApprovalStage(4), 560)
-        setToast('FreelanceFlow project workspace created.')
+        setToast('Brief approved and FreelanceFlow project created.')
       } else {
-        setToast('Project workspace created.')
+        setToast('Brief approved and FreelanceFlow project created.')
         navigateTo('/projects/workspace')
       }
     } catch (error) {
       setApprovalStage(null)
       if (axios.isAxiosError(error) && error.response?.status === 401) {
-        setToast('Sign in with a connected account to create a FreelanceFlow project in the backend.')
+        setToast('Brief approved. Sign in with a connected account to create the FreelanceFlow project.')
       } else {
-        setToast(getApiErrorMessage(error, 'Unable to create project from this brief.'))
+        setToast(
+          getApiErrorMessage(
+            error,
+            briefOverride
+              ? 'Brief was approved, but creating the FreelanceFlow project failed. Click retry to try again.'
+              : 'Unable to create project from this brief.',
+          ),
+        )
       }
     } finally {
       setCreatingProject(false)
@@ -3264,18 +3307,32 @@ function DashboardPage({
                 </div>
               )}
             </>
-          ) : (
-            <div className="empty-inline">
-              <span className="empty-icon">
-                <Icon name="folder" size={21} />
-              </span>
-              <strong>Your next project starts with an approved brief.</strong>
-              <p>Create and approve a brief to launch your first FreelanceFlow workspace.</p>
-              <button className="text-button" onClick={startNewBrief}>
-                Create a Brief <Icon name="arrow" size={15} />
-              </button>
-            </div>
-          )}
+          ) : (() => {
+            const approvedBrief = briefs.find((b) => b.status === 'Confirmed')
+            return approvedBrief ? (
+              <div className="empty-inline">
+                <span className="empty-icon">
+                  <Icon name="folder" size={21} />
+                </span>
+                <strong>Approved brief ready for FreelanceFlow</strong>
+                <p>&ldquo;{approvedBrief.title}&rdquo; is approved. Open it to finish launching your project workspace.</p>
+                <button className="text-button" onClick={() => openBrief(approvedBrief.id)}>
+                  Open Approved Brief <Icon name="arrow" size={15} />
+                </button>
+              </div>
+            ) : (
+              <div className="empty-inline">
+                <span className="empty-icon">
+                  <Icon name="folder" size={21} />
+                </span>
+                <strong>Your next project starts with an approved brief.</strong>
+                <p>Create and approve a brief to launch your first FreelanceFlow workspace.</p>
+                <button className="text-button" onClick={startNewBrief}>
+                  Create a Brief <Icon name="arrow" size={15} />
+                </button>
+              </div>
+            )
+          })()}
         </section>
 
         <section className="panel recent-panel reveal-on-scroll">

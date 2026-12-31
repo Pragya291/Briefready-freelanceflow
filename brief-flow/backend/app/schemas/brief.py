@@ -286,8 +286,8 @@ class ProjectCreationRequest(BaseModel):
     client: str | None = Field(default=None, min_length=1, max_length=150)
     description: str | None = Field(default=None, max_length=8000)
     status: ProjectStatus = "ON_HOLD"
-    budget: Decimal = Field(
-        default=Decimal("0"),
+    budget: Decimal | None = Field(
+        default=None,
         ge=0,
         le=Decimal("9999999999.99"),
         max_digits=12,

@@ -516,6 +516,34 @@ class BriefFreelanceFlowIntegrationTests(unittest.TestCase):
         self.assertEqual(res.status_code, 403)
         self.assertEqual(len(self.repo.tables["projects"]), 0)
 
+    def test_approved_brief_without_budget_creates_project_and_lists_in_projects(self) -> None:
+        client = self._build_client()
+        brief_id = self._save_brief(client, status="approved", client_id=None, client_name="Acme Corp")
+
+        # Null/omitted budget should succeed without inventing a budget
+        res = client.post(
+            f"/api/brief/{brief_id}/create-project",
+            json={"budget": None},
+        )
+        self.assertEqual(res.status_code, 201, res.text)
+        body = res.json()
+        self.assertEqual(body["brief_status"], "converted")
+        self.assertEqual(Decimal(str(body["project"]["budget"])), Decimal("0"))
+        # Reused existing "Acme Corp" client instead of creating a duplicate
+        self.assertEqual(body["project"]["client_id"], str(CLIENT_ID))
+
+        # Dashboard project query returns the newly created project
+        projects_res = client.get("/api/projects")
+        self.assertEqual(projects_res.status_code, 200)
+        projects = projects_res.json()
+        self.assertEqual(len(projects), 1)
+        self.assertEqual(projects[0]["id"], body["project"]["id"])
+
+        # Duplicate conversion attempt is rejected and only 1 project exists
+        dup_res = client.post(f"/api/brief/{brief_id}/create-project", json={})
+        self.assertEqual(dup_res.status_code, 400)
+        self.assertEqual(len(self.repo.tables["projects"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

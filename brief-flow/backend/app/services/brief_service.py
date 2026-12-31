@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from decimal import Decimal
 import json
 import os
 from pathlib import Path
@@ -599,7 +600,7 @@ class BriefService:
             )
         atomic_options = atomic_complete
         if atomic_options:
-            if options.budget <= 0:
+            if options.budget is None or options.budget <= 0:
                 raise ValidationFailed("An explicitly reviewed budget greater than zero is required.")
             workspace.get_client(options.client_id)
             canonical = brief.canonical_brief or _canonical_brief(brief)
@@ -680,7 +681,7 @@ class BriefService:
                 name=project_name[:150],
                 description=_format_freelanceflow_description(prepared, opts.description),
                 status=prepared.status,
-                budget=opts.budget,
+                budget=opts.budget if opts.budget is not None else Decimal("0"),
                 hourly_rate=opts.hourly_rate,
                 start_date=opts.start_date,
                 deadline=opts.deadline,
