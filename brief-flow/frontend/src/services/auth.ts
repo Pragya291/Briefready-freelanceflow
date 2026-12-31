@@ -3,22 +3,42 @@ import { supabase } from './api'
 
 export interface AuthAdapter {
   getSession(): Promise<Session | null>
-  signUp(email: string, password: string, name: string): Promise<void>
+  signUp(email: string, password: string, name: string): Promise<Session | null>
   signIn(email: string, password: string): Promise<Session>
   signOut(): Promise<void>
   onAuthStateChange(callback: (session: Session | null) => void): () => void
 }
 
-export function resolveWorkspaceState(
-  session: Session | null,
-  demoSession: boolean,
-): { authenticated: boolean; demo: boolean } {
-  if (session) return { authenticated: true, demo: false }
-  return { authenticated: false, demo: demoSession }
+export type AuthFormValues = {
+  name: string
+  email: string
+  password: string
+  confirmPassword: string
 }
 
-export function authenticatedSessionClearsDemo(session: Session | null): boolean {
-  return Boolean(session)
+export function validateAuthForm(mode: 'signIn' | 'signUp', values: AuthFormValues): string | null {
+  if (mode === 'signUp' && !values.name.trim()) return 'Enter your full name.'
+  if (!values.email.trim()) return 'Enter your email address.'
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(values.email.trim())) return 'Enter a valid email address.'
+  if (!values.password) return 'Enter your password.'
+  if (mode === 'signUp') {
+    if (values.password.length < 8) return 'Your password must be at least 8 characters.'
+    if (values.password !== values.confirmPassword) return 'Passwords do not match.'
+  }
+  return null
+}
+
+export function getAuthErrorMessage(error: unknown, fallback: string): string {
+  const message = error instanceof Error ? error.message : ''
+  const normalized = message.toLowerCase()
+
+  if (/invalid login credentials|invalid (email|password)|incorrect password/.test(normalized)) {
+    return 'Invalid email or password.'
+  }
+  if (/already registered|already exists|email.*already/.test(normalized)) {
+    return 'An account with this email already exists. Sign in instead.'
+  }
+  return message || fallback
 }
 
 export const supabaseAuth: AuthAdapter = {
@@ -30,18 +50,19 @@ export const supabaseAuth: AuthAdapter = {
   },
   async signUp(email, password, name) {
     if (!supabase) throw new Error('Supabase is not configured.')
-    const { error } = await supabase.auth.signUp({
+    const { data, error } = await supabase.auth.signUp({
       email,
       password,
-      options: { data: { display_name: name } },
+      options: { data: { full_name: name } },
     })
     if (error) throw error
+    return data.session
   },
   async signIn(email, password) {
     if (!supabase) throw new Error('Supabase is not configured.')
     const { data, error } = await supabase.auth.signInWithPassword({ email, password })
     if (error) throw error
-    if (!data.session) throw new Error('Email verification may be required before sign-in.')
+    if (!data.session) throw new Error('Confirm your email address before signing in.')
     return data.session
   },
   async signOut() {

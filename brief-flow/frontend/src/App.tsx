@@ -7,9 +7,8 @@ import {
   checkBackendHealth,
   getApiErrorMessage,
   isSupabaseConfigured,
-  supabase,
 } from './services/api'
-import { authenticatedSessionClearsDemo } from './services/auth'
+import { getAuthErrorMessage, supabaseAuth, validateAuthForm } from './services/auth'
 import {
   analyzeBrief,
   clearStoredBackendBriefIds,
@@ -41,12 +40,9 @@ import {
   type ClientRecord,
 } from './services/projectService'
 import {
-  DEMO_ACCOUNT,
   EXAMPLE_REQUEST,
   PREFS_KEY,
-  STORAGE_KEY,
   THEME_KEY,
-  createInitialDemoStore,
   formatCompactCurrency,
   formatCurrency,
   formatHms,
@@ -137,24 +133,6 @@ function computeCompleteness(brief: Brief): number {
   return brief.status === 'Confirmed' ? Math.max(88, Math.min(98, raw + 14)) : Math.max(58, Math.min(94, raw + 10))
 }
 
-function readStore(): Store {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY)
-    if (saved) {
-      const parsed = JSON.parse(saved) as Store
-      return {
-        briefs: Array.isArray(parsed.briefs) ? parsed.briefs : [],
-        projects: Array.isArray(parsed.projects) ? parsed.projects : [],
-        activities: Array.isArray(parsed.activities) ? parsed.activities : [],
-      }
-
-    }
-  } catch (error) {
-    console.error('Could not load saved BriefFlow workspace data.', error)
-  }
-  return createInitialDemoStore()
-}
-
 function emptyStore(): Store {
   return { briefs: [], projects: [], activities: [] }
 }
@@ -195,16 +173,6 @@ function getProjectHealth(project: Project, currentDate: Date): { status: Projec
   return { status: 'On Track', tone: 'green' }
 }
 
-const DEMO_SESSION_KEY = 'briefflow-demo-session-v1'
-
-function readDemoSession(): boolean {
-  try {
-    return sessionStorage.getItem(DEMO_SESSION_KEY) === 'active'
-  } catch {
-    return false
-  }
-}
-
 function App() {
   return (
     <BrowserRouter>
@@ -216,10 +184,9 @@ function App() {
 function AppRoutes() {
   const location = useLocation()
   const navigate = useNavigate()
-  const [demoSession, setDemoSession] = useState<boolean>(readDemoSession)
   const [authSession, setAuthSession] = useState<Session | null>(null)
   const [authReady, setAuthReady] = useState<boolean>(!isSupabaseConfigured)
-  const [store, setStore] = useState<Store>(() => readDemoSession() ? readStore() : emptyStore())
+  const [store, setStore] = useState<Store>(emptyStore)
   const authenticatedUserId = useRef<string | null>(null)
   const projectRequestKeys = useRef<Record<string, string>>({})
   const [backendClients, setBackendClients] = useState<ClientRecord[]>([])
@@ -230,6 +197,7 @@ function AppRoutes() {
   const [notificationsOpen, setNotificationsOpen] = useState(false)
   const [readNotificationFingerprint, setReadNotificationFingerprint] = useState('')
   const [logoutDialog, setLogoutDialog] = useState(false)
+  const [signingOut, setSigningOut] = useState(false)
   const [scopeModalOpen, setScopeModalOpen] = useState(false)
   const [toast, setToast] = useState('')
   const [search, setSearch] = useState('')
@@ -268,10 +236,14 @@ function AppRoutes() {
   const [now, setNow] = useState(() => Date.now())
 
   const isAuthenticated = Boolean(authSession?.access_token)
-  const activeAccountName = authSession?.user?.user_metadata?.full_name || authSession?.user?.email?.split('@')[0] || DEMO_ACCOUNT.name
-  const activeAccountEmail = authSession?.user?.email || DEMO_ACCOUNT.email
-  const activeWorkspaceLabel = isAuthenticated ? 'BriefFlow Workspace' : DEMO_ACCOUNT.workspace
-  const activeAccountInitials = (activeAccountName.slice(0, 2) || DEMO_ACCOUNT.initials).toUpperCase()
+  const activeAccountName =
+    authSession?.user?.user_metadata?.full_name ||
+    authSession?.user?.user_metadata?.display_name ||
+    authSession?.user?.email?.split('@')[0] ||
+    'Account'
+  const activeAccountEmail = authSession?.user?.email ?? ''
+  const activeWorkspaceLabel = 'BriefFlow Workspace'
+  const activeAccountInitials = activeAccountName.slice(0, 2).toUpperCase()
 
   useEffect(() => {
     if (!isAuthenticated) {
@@ -281,7 +253,6 @@ function AppRoutes() {
     const nextUserId = authSession?.user?.id ?? null
     if (authenticatedUserId.current === nextUserId) return
     authenticatedUserId.current = nextUserId
-    setDemoSession(false)
     setStore(emptyStore())
     setBackendClients([])
     setActiveProjectId('')
@@ -289,7 +260,7 @@ function AppRoutes() {
   }, [authSession?.user?.id, isAuthenticated])
 
   const refreshFreelanceFlowWorkspace = useCallback(async () => {
-    if (!isSupabaseConfigured || !supabase) return
+    if (!isSupabaseConfigured) return
     setWorkspaceLoading(true)
     try {
       const [clientsData, projectsData, tasksData] = await Promise.all([
@@ -323,48 +294,35 @@ function AppRoutes() {
     }
   }, [])
 
-  // Subscribe to Supabase auth session when configured (never hardcodes credentials).
+  // Restore the persisted Supabase session before rendering private routes.
   useEffect(() => {
-    if (!isSupabaseConfigured || !supabase) {
-      return
-    }
+    if (!isSupabaseConfigured) return
     let mounted = true
-    supabase.auth.getSession().then(({ data }) => {
+    let sessionUpdatedByListener = false
+    const unsubscribe = supabaseAuth.onAuthStateChange((nextSession) => {
       if (!mounted) return
-      setAuthSession(data.session ?? null)
-      if (authenticatedSessionClearsDemo(data.session)) {
-        setDemoSession(false)
+      sessionUpdatedByListener = true
+      setAuthSession(nextSession)
+      if (!nextSession) {
         setStore(emptyStore())
         setBackendClients([])
         setActiveProjectId('')
-        try {
-          sessionStorage.removeItem(DEMO_SESSION_KEY)
-        } catch {
-          // ignore storage errors
-        }
       }
       setAuthReady(true)
     })
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
-      if (!mounted) return
-      setAuthSession(nextSession)
-      if (authenticatedSessionClearsDemo(nextSession)) {
-        setDemoSession(false)
-        setStore(emptyStore())
-        setBackendClients([])
-        setActiveProjectId('')
-        try {
-          sessionStorage.removeItem(DEMO_SESSION_KEY)
-        } catch {
-          // ignore storage errors
-        }
-      }
-      if (!nextSession) setBackendClients([])
+    void supabaseAuth.getSession().then((session) => {
+      if (!mounted || sessionUpdatedByListener) return
+      setAuthSession(session)
+      setAuthReady(true)
+    }).catch((error: unknown) => {
+      console.error('Could not restore the Supabase session.', error)
+      if (!mounted || sessionUpdatedByListener) return
+      setAuthSession(null)
       setAuthReady(true)
     })
     return () => {
       mounted = false
-      listener.subscription.unsubscribe()
+      unsubscribe()
     }
   }, [])
 
@@ -424,19 +382,11 @@ function AppRoutes() {
 
   useEffect(() => {
     try {
-      if (demoSession) localStorage.setItem(STORAGE_KEY, JSON.stringify(store))
-    } catch (error) {
-      console.error('Could not save BriefFlow workspace data.', error)
-    }
-  }, [store, demoSession])
-
-  useEffect(() => {
-    try {
-      if (demoSession) localStorage.setItem(PREFS_KEY, JSON.stringify(preferences))
+      if (isAuthenticated) localStorage.setItem(PREFS_KEY, JSON.stringify(preferences))
     } catch (error) {
       console.error('Could not save BriefFlow preferences.', error)
     }
-  }, [preferences, demoSession])
+  }, [preferences, isAuthenticated])
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -1185,62 +1135,36 @@ function AppRoutes() {
 
   const toggleTheme = () => setTheme((current) => (current === 'dark' ? 'light' : 'dark'))
 
-  const enterDemoSession = () => {
-    if (supabase) void supabase.auth.signOut()
-    setAuthSession(null)
-    authenticatedUserId.current = null
-    setStore(createInitialDemoStore())
-    setBackendClients([])
-    setActiveProjectId('')
-    clearStoredBackendBriefIds()
-    setDemoSession(true)
+  const signOut = async () => {
+    if (signingOut) return
+    setSigningOut(true)
     try {
-      sessionStorage.setItem(DEMO_SESSION_KEY, 'active')
-    } catch {
-      // ignore storage errors
+      await supabaseAuth.signOut()
+      setLogoutDialog(false)
+      navigateTo('/auth?mode=login')
+    } catch (error) {
+      setToast(getAuthErrorMessage(error, 'Unable to sign out. Please try again.'))
+    } finally {
+      setSigningOut(false)
     }
-    navigateTo('/dashboard')
-  }
-
-  const exitDemoSession = () => {
-    setDemoSession(false)
-    setStore(emptyStore())
-    setBackendClients([])
-    setActiveProjectId('')
-    clearStoredBackendBriefIds()
-    try {
-      sessionStorage.removeItem(DEMO_SESSION_KEY)
-    } catch {
-      // ignore storage errors
-    }
-    if (supabase && authSession) {
-      void supabase.auth.signOut()
-    }
-    navigateTo('/auth?mode=login')
   }
 
   if (route === '/' || route === '/about') return <Landing navigateTo={navigateTo} theme={theme} toggleTheme={toggleTheme} />
+  if (!authReady) return null
   if (route === '/auth') {
+    if (authSession) return <Navigate to="/dashboard" replace />
     return (
       <AuthPage
-        mode={(new URLSearchParams(location.search).get('mode') === 'signup'
-          ? 'signup'
-          : new URLSearchParams(location.search).get('mode') === 'reset'
-            ? 'reset'
-            : 'login')}
+        mode={new URLSearchParams(location.search).get('mode') === 'signup' ? 'signup' : 'login'}
         theme={theme}
         toggleTheme={toggleTheme}
         navigateTo={navigateTo}
-        onEnterDemo={enterDemoSession}
+        onAuthenticated={setAuthSession}
       />
     )
   }
 
-  if (!authReady) {
-    return null
-  }
-
-  if (!demoSession && !authSession) {
+  if (!authSession) {
     return <Navigate to="/auth?mode=login" replace />
   }
 
@@ -1499,7 +1423,7 @@ function AppRoutes() {
                         setLogoutDialog(true)
                       }}
                     >
-                      <Icon name="logout" size={16} /> Exit Demo Workspace
+                      <Icon name="logout" size={16} /> Sign out
                     </button>
                   </section>
                 </>
@@ -1514,6 +1438,7 @@ function AppRoutes() {
               path="/dashboard"
               element={
                 <DashboardPage
+                  userName={activeAccountName}
                   kpis={kpis}
                   briefs={store.briefs}
                   projects={store.projects}
@@ -1802,10 +1727,13 @@ function AppRoutes() {
               path="/settings"
               element={
                 <SettingsPage
+                  accountName={activeAccountName}
+                  accountEmail={activeAccountEmail}
+                  accountInitials={activeAccountInitials}
                   saved={settingsSaved}
                   onSave={() => {
                     setSettingsSaved(true)
-                    setToast('Preferences saved in Demo Workspace.')
+                    setToast('Preferences saved.')
                   }}
                   onName={setClientName}
                   name={clientName}
@@ -1813,13 +1741,6 @@ function AppRoutes() {
                   onEmail={setClientEmail}
                   theme={theme}
                   onSelectTheme={setTheme}
-                  onResetDemo={() => {
-                    const fresh = createInitialDemoStore()
-                    setStore(fresh)
-                    setActiveProjectId(fresh.projects[0]?.id ?? '')
-                    setActiveBriefId('')
-                    setToast('Demo Workspace restored to initial sample records.')
-                  }}
                   onClearWorkspace={() => {
                     clearStoredBackendBriefIds()
                     setStore({ briefs: [], projects: [], activities: [] })
@@ -1957,15 +1878,15 @@ function AppRoutes() {
           <section className="modal-card logout-dialog" role="dialog" aria-modal="true" aria-labelledby="logout-title">
             <div className="modal-head">
               <div>
-                <span className="eyebrow">DEMO WORKSPACE</span>
-                <h2 id="logout-title">Exit Demo Workspace?</h2>
+                <span className="eyebrow">BRIEFFLOW ACCOUNT</span>
+                <h2 id="logout-title">Sign out?</h2>
               </div>
               <button type="button" className="icon-btn" aria-label="Close dialog" onClick={() => setLogoutDialog(false)}>
                 <Icon name="close" />
               </button>
             </div>
             <p>
-              You are signed in to <strong>{DEMO_ACCOUNT.workspace}</strong> as <strong>{DEMO_ACCOUNT.name}</strong> ({DEMO_ACCOUNT.email}). Your workspace data stays saved in this browser.
+              Sign out of BriefFlow as <strong>{activeAccountName}</strong> ({activeAccountEmail})?
             </p>
             <div className="modal-actions">
               <button type="button" className="btn btn-quiet" onClick={() => setLogoutDialog(false)}>
@@ -1974,12 +1895,10 @@ function AppRoutes() {
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => {
-                  setLogoutDialog(false)
-                  exitDemoSession()
-                }}
+                onClick={() => void signOut()}
+                disabled={signingOut}
               >
-                Return to Sign In
+                {signingOut ? 'Signing out...' : 'Sign out'}
               </button>
             </div>
           </section>
@@ -2052,7 +1971,7 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
               Log in
             </button>
             <button className="btn btn-primary" onClick={() => navigateTo('/auth?mode=login')}>
-              Open Demo Workspace <Icon name="arrow" size={15} />
+              Sign In <Icon name="arrow" size={15} />
             </button>
           </div>
         </header>
@@ -2076,7 +1995,7 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
           </p>
           <div className="hero-buttons">
             <button className="btn btn-primary btn-large" onClick={() => navigateTo('/auth?mode=login')}>
-              Explore Demo Workspace <Icon name="arrow" size={17} />
+              Sign In <Icon name="arrow" size={17} />
             </button>
             <a className="btn btn-white btn-large" href="#how-it-works">
               See How It Works <Icon name="arrow" size={16} />
@@ -2529,9 +2448,9 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
           <Icon name="spark" size={20} />
         </div>
         <h2>From client request to project execution. All in one workspace.</h2>
-        <p>Explore BriefFlow with the Demo Workspace and experience the complete BriefReady → FreelanceFlow workflow.</p>
+        <p>Get started with BriefFlow and experience the complete BriefReady → FreelanceFlow workflow.</p>
         <button className="btn btn-white btn-large" onClick={() => navigateTo('/auth?mode=login')}>
-          Explore Demo Workspace <Icon name="arrow" size={17} />
+          Sign In <Icon name="arrow" size={17} />
         </button>
       </section>
 
@@ -2555,7 +2474,7 @@ function Landing({ navigateTo, theme, toggleTheme }: { navigateTo: (path: string
             <a href="#freelanceflow">FreelanceFlow</a>
           </nav>
           <button className="btn btn-primary" onClick={() => navigateTo('/auth?mode=login')}>
-            Open Demo Workspace <Icon name="arrow" size={14} />
+            Sign In <Icon name="arrow" size={14} />
           </button>
         </div>
         <div className="footer-bottom">
@@ -2612,113 +2531,65 @@ function AuthPage({
   theme,
   toggleTheme,
   navigateTo,
-  onEnterDemo,
+  onAuthenticated,
 }: {
-  mode: 'login' | 'signup' | 'reset'
+  mode: 'login' | 'signup'
   theme: 'dark' | 'light'
   toggleTheme: () => void
   navigateTo: (path: string) => void
-  onEnterDemo: () => void
+  onAuthenticated: (session: Session) => void
 }) {
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
   const [message, setMessage] = useState('')
+  const [messageKind, setMessageKind] = useState<'error' | 'success'>('error')
   const [showPassword, setShowPassword] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const signup = mode === 'signup'
-  const resetting = mode === 'reset'
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (!isSupabaseConfigured || !supabase) {
-      setMessage('Workspace account sign-in requires a connected authentication provider. Click Explore Demo Workspace above to enter immediately.')
+    if (submitting) return
+    const validationError = validateAuthForm(signup ? 'signUp' : 'signIn', {
+      name,
+      email,
+      password,
+      confirmPassword,
+    })
+    if (validationError) {
+      setMessageKind('error')
+      setMessage(validationError)
       return
     }
 
-    if (submitting) return
+    if (!isSupabaseConfigured) {
+      setMessageKind('error')
+      setMessage('Account access is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to enable sign in and sign up.')
+      return
+    }
+
     setSubmitting(true)
     setMessage('')
     try {
-      if (resetting) {
-        const { error } = await supabase.auth.updateUser({ password })
-        if (error) {
-          setMessage(error.message || 'Unable to update your password.')
-          return
-        }
-        setMessage('Password updated. You can now sign in.')
-        navigateTo('/auth?mode=login')
-      } else if (signup) {
-        const { data, error } = await supabase.auth.signUp({
-          email: email.trim(),
-          password,
-          options: name.trim() ? { data: { full_name: name.trim() } } : undefined,
-        })
-        if (error) {
-          setMessage(error.message || 'Unable to create account.')
-          return
-        }
-        if (data.session) {
+      if (signup) {
+        const session = await supabaseAuth.signUp(email.trim(), password, name.trim())
+        if (session) {
+          onAuthenticated(session)
           navigateTo('/dashboard')
         } else {
+          setMessageKind('success')
           setMessage('Account created. Check your email to confirm your address before signing in.')
         }
       } else {
-        const { error } = await supabase.auth.signInWithPassword({
-          email: email.trim(),
-          password,
-        })
-        if (error) {
-          setMessage(error.message || 'Invalid email or password.')
-          return
-        }
+        const session = await supabaseAuth.signIn(email.trim(), password)
+        onAuthenticated(session)
         navigateTo('/dashboard')
       }
-    } catch {
-      setMessage('Unable to reach the authentication service. Please try again.')
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
-  const continueWithGoogle = async () => {
-    if (!isSupabaseConfigured || !supabase) {
-      setMessage('Google sign-in is unavailable until Supabase is configured.')
-      return
-    }
-    setSubmitting(true)
-    setMessage('')
-    try {
-      const { error } = await supabase.auth.signInWithOAuth({
-        provider: 'google',
-        options: { redirectTo: `${window.location.origin}/dashboard` },
-      })
-      if (error) setMessage(error.message || 'Unable to continue with Google.')
-    } catch {
-      setMessage('Unable to reach Google sign-in. Please try again.')
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
-  const sendPasswordReset = async () => {
-    if (!isSupabaseConfigured || !supabase) {
-      setMessage('Password recovery requires a connected authentication provider.')
-      return
-    }
-    if (!email.trim()) {
-      setMessage('Enter your account email first, then request a password reset.')
-      return
-    }
-    setSubmitting(true)
-    setMessage('')
-    try {
-      const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-        redirectTo: `${window.location.origin}/auth?mode=reset`,
-      })
-      setMessage(error ? error.message : 'Check your email for a secure password reset link.')
-    } catch {
-      setMessage('Unable to request a password reset. Please try again.')
+    } catch (error) {
+      setMessageKind('error')
+      setMessage(getAuthErrorMessage(error, signup ? 'Unable to create account. Please try again.' : 'Unable to sign in. Please try again.'))
     } finally {
       setSubmitting(false)
     }
@@ -2777,9 +2648,6 @@ function AuthPage({
                 </li>
               </ul>
 
-              <button type="button" className="btn showcase-cta" onClick={onEnterDemo}>
-                <Icon name="play" size={13} /> Explore Demo Workspace <Icon name="arrow" size={15} />
-              </button>
             </div>
 
             <div className="auth-showcase-visual" aria-hidden="true">
@@ -2857,48 +2725,35 @@ function AuthPage({
         <section className="auth-card" aria-labelledby="auth-heading">
           <div className="auth-heading">
             <span className="auth-badge-pill">
-              <Icon name="spark" size={13} /> {resetting ? 'Secure Reset' : signup ? 'Get Started' : 'Welcome Back'}
+              <Icon name="spark" size={13} /> {signup ? 'Get Started' : 'Welcome Back'}
             </span>
-            <h2 id="auth-heading">{resetting ? 'Choose a new password' : signup ? 'Create your BriefFlow account' : 'Sign in to BriefFlow'}</h2>
-            <p>{resetting ? 'Set a strong new password for your account.' : 'Access your briefs, projects, tasks, and invoices from one workspace.'}</p>
-          </div>
-
-          <div className="demo-account-box">
-            <span className="demo-rocket-badge" aria-hidden="true">
-              <Icon name="rocket" size={18} />
-            </span>
-            <div className="demo-box-copy">
-              <strong>Explore the Demo Workspace</strong>
-              <p>No account required. Explore the full BriefReady → FreelanceFlow workflow.</p>
-              <small>
-                {DEMO_ACCOUNT.name} · {DEMO_ACCOUNT.workspace} · {DEMO_ACCOUNT.email}
-              </small>
-            </div>
-            <button type="button" className="btn btn-primary demo-try-btn" onClick={onEnterDemo}>
-              Explore Demo Workspace <Icon name="arrow" size={15} />
-            </button>
-          </div>
-
-          <div className="auth-divider">
-            <span />
-            or sign in with workspace account
-            <span />
+            <h2 id="auth-heading">{signup ? 'Create your BriefFlow account' : 'Sign in to BriefFlow'}</h2>
+            <p>Access your briefs, projects, tasks, and invoices from one workspace.</p>
           </div>
 
           <form className="auth-form" onSubmit={submit}>
-            {!resetting && signup && (
+            {signup && (
               <label className="field-label">
-                Full name
+                Full Name
                 <span className="input-icon-wrap">
                   <span className="input-left-icon">
                     <Icon name="user" size={15} />
                   </span>
-                  <input autoComplete="name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Your name" required />
+                  <input
+                    autoComplete="name"
+                    value={name}
+                    onChange={(event) => {
+                      setName(event.target.value)
+                      setMessage('')
+                    }}
+                    placeholder="Your name"
+                    required
+                  />
                 </span>
               </label>
             )}
             <label className="field-label">
-              Email
+              Email Address
               <span className="input-icon-wrap">
                 <span className="input-left-icon">
                   <Icon name="mail" size={15} />
@@ -2907,7 +2762,10 @@ function AuthPage({
                   type="email"
                   autoComplete="email"
                   value={email}
-                  onChange={(event) => setEmail(event.target.value)}
+                  onChange={(event) => {
+                    setEmail(event.target.value)
+                    setMessage('')
+                  }}
                   placeholder="you@example.com"
                   required
                 />
@@ -2924,9 +2782,12 @@ function AuthPage({
                   type={showPassword ? 'text' : 'password'}
                   autoComplete={signup ? 'new-password' : 'current-password'}
                   value={password}
-                  onChange={(event) => setPassword(event.target.value)}
+                  onChange={(event) => {
+                    setPassword(event.target.value)
+                    setMessage('')
+                  }}
                   placeholder="Enter your password"
-                  minLength={8}
+                  minLength={signup ? 8 : undefined}
                   required
                 />
                 <button
@@ -2940,50 +2801,61 @@ function AuthPage({
               </span>
             </label>
 
-            {message && (
+            {signup && (
+              <label className="field-label">
+                Confirm Password
+                <span className="input-icon-wrap">
+                  <span className="input-left-icon">
+                    <Icon name="lock" size={15} />
+                  </span>
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(event) => {
+                      setConfirmPassword(event.target.value)
+                      setMessage('')
+                    }}
+                    placeholder="Re-enter your password"
+                    minLength={8}
+                    required
+                  />
+                </span>
+              </label>
+            )}
+
+            {!isSupabaseConfigured && (
               <p role="alert" className="auth-message">
+                <Icon name="help" size={15} />
+                Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to enable account access.
+              </p>
+            )}
+
+            {message && (
+              <p role={messageKind === 'error' ? 'alert' : 'status'} className={`auth-message ${messageKind === 'success' ? 'is-success' : ''}`}>
                 <Icon name="help" size={15} />
                 {message}
               </p>
             )}
 
-            <button type="submit" className="btn btn-white auth-submit" disabled={submitting}>
-              {submitting ? (resetting ? 'Updating...' : signup ? 'Creating account...' : 'Signing in...') : (resetting ? 'Update password' : signup ? 'Create account' : 'Sign in')} <Icon name="arrow" size={16} />
+            <button type="submit" className="btn btn-white auth-submit" disabled={submitting || !isSupabaseConfigured}>
+              {submitting ? (signup ? 'Creating account...' : 'Signing in...') : (signup ? 'Sign Up' : 'Sign In')} <Icon name="arrow" size={16} />
             </button>
-
-            {!signup && (
-              <button
-                type="button"
-                className="forgot-link"
-                onClick={() => void sendPasswordReset()}
-              >
-                Forgot password?
-              </button>
-            )}
           </form>
-
-          <button
-            type="button"
-            className="btn btn-white auth-submit"
-            onClick={() => void continueWithGoogle()}
-            disabled={submitting}
-          >
-            Continue with Google
-          </button>
 
           <div className="auth-signup-row">
             {signup ? (
               <>
                 Already have an account?{' '}
                 <button type="button" onClick={() => navigateTo('/auth?mode=login')}>
-                  Sign in →
+                  Sign In
                 </button>
               </>
             ) : (
               <>
                 Don&apos;t have an account?{' '}
                 <button type="button" onClick={() => navigateTo('/auth?mode=signup')}>
-                  Create one →
+                  Sign Up
                 </button>
               </>
             )}
@@ -3002,6 +2874,7 @@ function AuthPage({
 }
 
 function DashboardPage({
+  userName,
   kpis,
   briefs,
   projects,
@@ -3011,6 +2884,7 @@ function DashboardPage({
   openBrief,
   startNewBrief,
 }: {
+  userName: string
   kpis: { label: string; value: string; icon: string; tone: string; foot: string }[]
   briefs: Brief[]
   projects: Project[]
@@ -3094,7 +2968,7 @@ function DashboardPage({
       <div className="dash-header heading-row">
         <div className="dash-header-copy">
           <div className="dash-greeting-row">
-            <h1>Good morning, {DEMO_ACCOUNT.name}</h1>
+            <h1>Good morning, {userName}</h1>
             <span className="dash-brand-badge" aria-hidden="true" title="BriefFlow AI Workspace">
               <Icon name="spark" size={14} />
             </span>
@@ -4965,7 +4839,7 @@ function Workspace({
               <Icon name="upload" size={21} />
             </span>
             <strong>Drop files here, or browse to attach</strong>
-            <small>Attachments are stored in your Demo Workspace session.</small>
+            <small>Attachments are stored in your workspace session.</small>
           </label>
           {project.files.length ? (
             <div className="file-list">
@@ -5767,6 +5641,9 @@ function GlobalInvoicesPage({
 }
 
 function SettingsPage({
+  accountName,
+  accountEmail,
+  accountInitials,
   saved,
   onSave,
   onName,
@@ -5775,9 +5652,11 @@ function SettingsPage({
   onEmail,
   theme,
   onSelectTheme,
-  onResetDemo,
   onClearWorkspace,
 }: {
+  accountName: string
+  accountEmail: string
+  accountInitials: string
   saved: boolean
   onSave: () => void
   onName: (value: string) => void
@@ -5786,7 +5665,6 @@ function SettingsPage({
   onEmail: (value: string) => void
   theme: 'dark' | 'light'
   onSelectTheme: (nextTheme: 'dark' | 'light') => void
-  onResetDemo: () => void
   onClearWorkspace: () => void
 }) {
   const { hash } = useLocation()
@@ -5814,12 +5692,10 @@ function SettingsPage({
           </span>
         </div>
         <div className="settings-profile">
-          <span className="settings-avatar">{DEMO_ACCOUNT.initials}</span>
+          <span className="settings-avatar">{accountInitials}</span>
           <span>
-            <strong>{DEMO_ACCOUNT.workspace}</strong>
-            <small>
-              {DEMO_ACCOUNT.name} · {DEMO_ACCOUNT.email}
-            </small>
+            <strong>BriefFlow Workspace</strong>
+            <small>{accountName} · {accountEmail}</small>
           </span>
         </div>
         <div className="settings-form-grid">
@@ -5844,25 +5720,25 @@ function SettingsPage({
         <section className="panel settings-panel" id="account">
           <div className="panel-heading">
             <div>
-              <h2>Demo Account</h2>
-              <p>Active Demo Account in this workspace.</p>
+              <h2>Your Account</h2>
+              <p>Account currently signed in to this workspace.</p>
             </div>
             <span className="status-pill status-confirmed">
-              <span /> Demo Account
+              <span /> Signed in
             </span>
           </div>
           <div className="account-compact-list">
             <div>
               <span>Name</span>
-              <strong>{DEMO_ACCOUNT.name}</strong>
+              <strong>{accountName}</strong>
             </div>
             <div>
               <span>Workspace</span>
-              <strong>{DEMO_ACCOUNT.workspace}</strong>
+              <strong>BriefFlow Workspace</strong>
             </div>
             <div>
               <span>Email</span>
-              <strong>{DEMO_ACCOUNT.email}</strong>
+              <strong>{accountEmail}</strong>
             </div>
           </div>
         </section>
@@ -5905,13 +5781,10 @@ function SettingsPage({
         <div className="panel-heading">
           <div>
             <h2>Preferences</h2>
-            <p>Manage Demo Workspace sample records.</p>
+            <p>Manage your workspace preferences.</p>
           </div>
         </div>
         <div className="preferences-actions">
-          <button type="button" className="btn btn-white btn-compact" onClick={onResetDemo}>
-            <Icon name="refresh" size={15} /> Restore Demo Data
-          </button>
           <button type="button" className="btn btn-danger-outline btn-compact" onClick={onClearWorkspace}>
             <Icon name="trash" size={15} /> Clear Workspace
           </button>
