@@ -28,11 +28,40 @@ VAGUE = [
  ("scope", r"\b(?:advanced|basic|complete system|all features|user[- ]friendly|easy to use|similar to)\b", "Which exact functions and acceptance criteria define completion?"),
  ("budget", r"\b(?:cheap|affordable|low[- ]budget|reasonable budget|budget[- ]friendly)\b", "What is the maximum budget and currency?"),
 ]
-NEG = re.compile(r"\b(?:no|not|without|exclude|excluding|don't|do not|does not|never|not required|not needed)\b",re.I)
+NEG = re.compile(r"\b(?:no|not|without|exclude|excluding|excluded|don't|do not|does not|will not include|won't include|never|not required|not needed|not necessary|not included|not in scope|outside(?: of)? the scope|explicitly out of scope|out of scope)\b",re.I)
+LEAD_NEG = re.compile(r"\b(?:exclude|excluding|without|no|not included|will not include|does not include|do not include|won't include|don't include|out of scope)\b",re.I)
+TRAILING_NEG = re.compile(r"\b(?:(?:is|are|will be|should be)\s+)?(?:explicitly\s+)?(?:out of scope|not in scope|outside(?: of)? the scope|not included|excluded|not required|not needed|not necessary|will not be included|won't be included)\b",re.I)
+CLIENT_PROVIDED = re.compile(r"\b(?:client\s+will\s+provide|client\s+provides?|provided\s+by\s+(?:the\s+)?client|client[- ]supplied)\b",re.I)
+CLIENT_PROVIDED_LEAD = re.compile(r"^\s*(?:the\s+)?client\s+(?:will\s+provide|provides?|supplies?)\b|\b(?:provided\s+by\s+(?:the\s+)?client|client[- ]supplied)\b",re.I)
+POSITIVE_VERB = re.compile(r"\b(?:build|create|develop|need|want|must|should|include|require|implement|add)\b",re.I)
+PAGE_VAGUE = re.compile(r"\b(?:not sure|unsure|maybe|might|tbd|to be decided|possibly|don't know|do not know|etc\.?)\b",re.I)
+PAGE_LIST_PATTERNS = [
+    re.compile(r"\bpages\s*:\s*([^\n.!?;]+)", re.I),
+    re.compile(r"\b(?:required\s+pages|pages\s+required|pages\s+needed)\s*(?:are|include|:)\s*([^\n.!?;]+)", re.I),
+    re.compile(r"\b(?:have|include|with)\s+([A-Za-z][A-Za-z &/-]*(?:,\s*[A-Za-z][A-Za-z &/-]*)+(?:,?\s+and\s+[A-Za-z][A-Za-z &/-]*)?)\s+pages\b", re.I),
+    re.compile(r"\b\d+[- ]page\b[^\n.!?;]{0,60}\(([^)\n]+)\)", re.I),
+]
+MONTH_NAME = r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
 MONEY = re.compile(r"(?:₹|\$|€|£|INR\s*|USD\s*|Rs\.?\s*)\s*\d[\d,]*(?:\.\d+)?(?:\s*[kK])?|\b\d[\d,]*(?:\.\d+)?\s*(?:rupees|INR|USD|dollars)\b", re.I)
-DATE = re.compile(r"\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\s+\d{4})?|(?:in|within)\s+\d+\s+(?:days?|weeks?|months?))\b",re.I)
+DATE = re.compile(rf"\b(?:\d{{4}}-\d{{2}}-\d{{2}}|\d{{1,2}}[/-]\d{{1,2}}[/-]\d{{2,4}}|\d{{1,2}}\s+{MONTH_NAME}(?:\s+\d{{4}})?|{MONTH_NAME}\s+\d{{1,2}}(?:st|nd|rd|th)?,?(?:\s+\d{{4}})?|(?:in|within)\s+\d+\s+(?:days?|weeks?|months?))\b",re.I)
 # Split only at clear punctuation or explicit clause conjunctions; retain offsets.
 CLAUSE = re.compile(r"(?:[^\n.!?;]|(?<=\w)\.(?=\w))+(?:[.!?;]|$)")
+
+def _is_excluded(raw: str, match_start: int, match_end: int) -> bool:
+    left = raw[:match_start]
+    right = raw[match_end:]
+    local = re.split(r"\b(?:but|however|and|also)\b", left, flags=re.I)[-1]
+    if NEG.search(local[-60:]):
+        return True
+    lead = LEAD_NEG.search(left)
+    if lead:
+        between = left[lead.end():]
+        if not re.search(r"\b(?:but|however|except)\b", between, re.I) and not POSITIVE_VERB.search(between):
+            return True
+    right_clause = re.split(r"\b(?:but|however|although|except)\b", right, flags=re.I)[0]
+    if TRAILING_NEG.search(right_clause):
+        return True
+    return False
 
 def analyze(text: str) -> Brief:
     findings: list[Finding] = []
@@ -46,14 +75,41 @@ def analyze(text: str) -> Brief:
         findings.append(Finding(id=f"r{len(findings)+1}", status=status, category=category, title=label,
             description=description or ({"confirmed":"Explicitly requested in the source.", "unclear":"The wording needs clarification.", "excluded":"Explicitly excluded in the source.", "missing":"Not specified in the request."}[status]),
             evidence=e, question=question, priority=priority))
+    # Detect explicit page lists before sentence/comma splitting (supports "Pages:\nHome, About, ...").
+    for pat in PAGE_LIST_PATTERNS:
+        for pm in pat.finditer(text):
+            raw_list = pm.group(1)
+            stripped_list = raw_list.strip(" \t\r\n.!?;,")
+            if not stripped_list: continue
+            if NEG.search(stripped_list) or PAGE_VAGUE.search(stripped_list): continue
+            parts = [p.strip() for p in re.split(r",|\band\b", stripped_list, flags=re.I) if p.strip()]
+            if len(parts) < 2: continue
+            start = pm.start(1) + raw_list.find(stripped_list)
+            end = start + len(stripped_list)
+            add("confirmed", "content", start, end, title=f"Pages: {stripped_list}")
     # Parse sentences and commas/conjunctions only for local negation context.
     for sentence in CLAUSE.finditer(text):
+        sent_raw = sentence.group()
+        sent_stripped = sent_raw.strip(" \t\r\n.!?;")
+        if sent_stripped:
+            sent_start = sentence.start() + sent_raw.find(sent_stripped)
+            sent_end = sent_start + len(sent_stripped)
+            # Detect dates at sentence level so commas inside "February 15, 2027" stay intact.
+            for m in DATE.finditer(sent_raw):
+                add("confirmed","timeline",sentence.start()+m.start(),sentence.start()+m.end(),title="Timing: "+m.group())
+            # Keep client-provided asset sentences out of project deliverables.
+            if CLIENT_PROVIDED_LEAD.search(sent_raw) and not re.search(r"\b(?:but|however)\b", sent_raw, re.I):
+                add("confirmed","client_input",sent_start,sent_end,title=sent_stripped,description="Client-provided material or responsibility (not a freelancer deliverable).")
+                continue
         for clause in re.finditer(r"(?:[^,]|(?<=\d),(?=\d))+", sentence.group()):
             raw=clause.group(); base=sentence.start()+clause.start()
             stripped=raw.strip(" \t\r\n.!?;")
             if not stripped: continue
             # Preserve full evidence for a negative claim; narrow to matched phrase otherwise.
             clause_start=base+raw.find(stripped); clause_end=clause_start+len(stripped)
+            if CLIENT_PROVIDED.search(raw):
+                add("confirmed","client_input",clause_start,clause_end,title=stripped,description="Client-provided material or responsibility (not a freelancer deliverable).")
+                continue
             for category, pattern in FEATURES:
                 for m in re.finditer(pattern, raw, re.I):
                     left = raw[:m.start()]
@@ -61,7 +117,7 @@ def analyze(text: str) -> Brief:
                     local = re.split(r"\b(?:but|however|and|also)\b", left, flags=re.I)[-1]
                     right = raw[m.end():]
                     tentative = bool(re.search(r"\b(?:maybe|might|possibly|consider|optional|could|if possible)\b", local[-60:],re.I) or re.match(r"\s*(?:if possible|maybe|optional)",right,re.I))
-                    negative = bool(NEG.search(local[-60:]) or re.match(r"\s+(?:is|are|will be)?\s*(?:not needed|not required|not necessary)",right,re.I))
+                    negative = _is_excluded(raw, m.start(), m.end())
                     if negative:
                         add("excluded",category,clause_start,clause_end,title=m.group().capitalize(),description="The source explicitly says this is not required.")
                     elif tentative:
@@ -73,8 +129,6 @@ def analyze(text: str) -> Brief:
                     add("unclear",category,base+m.start(),base+m.end(),title=f"Define “{m.group()}”",question=q,priority="critical" if category=="timeline" else "important")
             for m in MONEY.finditer(raw):
                 add("confirmed","budget",base+m.start(),base+m.end(),title="Budget: "+m.group())
-            for m in DATE.finditer(raw):
-                add("confirmed","timeline",base+m.start(),base+m.end(),title="Timing: "+m.group())
             # Preserve otherwise unmatched explicit action requests as exact source clauses.
             if not any(f.evidence and clause_start<=f.evidence.start<clause_end and f.status in ("confirmed","excluded") for f in findings):
                 if re.search(r"\b(?:build|create|develop|need|want|must|should|include|require|implement|add|provide)\b",stripped,re.I) and not NEG.search(stripped) and not any(f.evidence and clause_start<=f.evidence.start<clause_end and f.status=="unclear" for f in findings):
@@ -84,7 +138,7 @@ def analyze(text: str) -> Brief:
         if f.status=="confirmed" and any(g.category==f.category and g.status=="excluded" and (g.title.lower()==f.title.lower() or f.category=="authentication") for g in findings):
             f.status="unclear"; f.description="The same feature also appears as excluded."; f.question=f"Should {f.title.lower()} be included or excluded?"; f.priority="critical"
     categories={f.category for f in findings if f.status in ("confirmed","excluded","unclear")}
-    if not any(f.status=="confirmed" for f in findings):
+    if not any(f.status=="confirmed" and f.category!="client_input" for f in findings):
         add("missing","scope",title="Project scope",question="What concrete product or deliverable should be built?",priority="critical")
     if "budget" not in categories:
         add("missing","budget",title="Budget",question="What budget and currency have been approved?",priority="critical")
@@ -102,8 +156,8 @@ def analyze(text: str) -> Brief:
     return build_brief(text,findings,"rule-based", "Rule-based analysis is deterministic and conservative. Review all classifications against the original request.")
 
 def build_brief(text, findings, method, notice):
-    # The checklist only derives from confirmed implementation categories, never dates or prices.
-    deliverables=[Deliverable(id=f"d{i+1}",title=f.title,requirement_id=f.id) for i,f in enumerate(f for f in findings if f.status=="confirmed" and f.category not in {"budget","timeline"})]
+    # The checklist only derives from confirmed implementation categories, never dates, prices, or client inputs.
+    deliverables=[Deliverable(id=f"d{i+1}",title=f.title,requirement_id=f.id) for i,f in enumerate(f for f in findings if f.status=="confirmed" and f.category not in {"budget","timeline","client_input"})]
     priority={"critical":0,"important":1,"optional":2}
     questions=[]; used=set()
     for f in sorted(findings,key=lambda f:priority[f.priority]):
