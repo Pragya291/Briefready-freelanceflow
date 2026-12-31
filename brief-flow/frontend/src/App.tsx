@@ -307,6 +307,7 @@ function AppRoutes() {
         setStore(emptyStore())
         setBackendClients([])
         setActiveProjectId('')
+        clearStoredBackendBriefIds()
       }
       setAuthReady(true)
     })
@@ -1140,6 +1141,12 @@ function AppRoutes() {
     setSigningOut(true)
     try {
       await supabaseAuth.signOut()
+      setAuthSession(null)
+      authenticatedUserId.current = null
+      setStore(emptyStore())
+      setBackendClients([])
+      setActiveProjectId('')
+      clearStoredBackendBriefIds()
       setLogoutDialog(false)
       navigateTo('/auth?mode=login')
     } catch (error) {
@@ -2543,11 +2550,26 @@ function AuthPage({
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
-  const [message, setMessage] = useState('')
-  const [messageKind, setMessageKind] = useState<'error' | 'success'>('error')
+  const [messageState, setMessageState] = useState<{ mode: typeof mode; text: string; kind: 'error' | 'success' }>({
+    mode,
+    text: '',
+    kind: 'error',
+  })
+  const message = messageState.mode === mode ? messageState.text : ''
+  const messageKind = messageState.mode === mode ? messageState.kind : 'error'
+  const setMessage = (text: string) => setMessageState((current) => ({ ...current, mode, text }))
+  const setMessageKind = (kind: 'error' | 'success') => setMessageState((current) => ({ ...current, mode, kind }))
   const [showPassword, setShowPassword] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const signup = mode === 'signup'
+
+  const switchMode = (nextMode: 'login' | 'signup') => {
+    setPassword('')
+    setConfirmPassword('')
+    setShowPassword(false)
+    setMessageState({ mode: nextMode, text: '', kind: 'error' })
+    navigateTo(`/auth?mode=${nextMode}`)
+  }
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -2579,6 +2601,8 @@ function AuthPage({
           onAuthenticated(session)
           navigateTo('/dashboard')
         } else {
+          setPassword('')
+          setConfirmPassword('')
           setMessageKind('success')
           setMessage('Account created. Check your email to confirm your address before signing in.')
         }
@@ -2731,7 +2755,7 @@ function AuthPage({
             <p>Access your briefs, projects, tasks, and invoices from one workspace.</p>
           </div>
 
-          <form className="auth-form" onSubmit={submit}>
+          <form className="auth-form" onSubmit={submit} noValidate>
             {signup && (
               <label className="field-label">
                 Full Name
@@ -2847,14 +2871,14 @@ function AuthPage({
             {signup ? (
               <>
                 Already have an account?{' '}
-                <button type="button" onClick={() => navigateTo('/auth?mode=login')}>
+                <button type="button" onClick={() => switchMode('login')}>
                   Sign In
                 </button>
               </>
             ) : (
               <>
                 Don&apos;t have an account?{' '}
-                <button type="button" onClick={() => navigateTo('/auth?mode=signup')}>
+                <button type="button" onClick={() => switchMode('signup')}>
                   Sign Up
                 </button>
               </>

@@ -29,14 +29,28 @@ export function validateAuthForm(mode: 'signIn' | 'signUp', values: AuthFormValu
 }
 
 export function getAuthErrorMessage(error: unknown, fallback: string): string {
-  const message = error instanceof Error ? error.message : ''
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string'
+        ? error.message
+        : ''
   const normalized = message.toLowerCase()
 
-  if (/invalid login credentials|invalid (email|password)|incorrect password/.test(normalized)) {
+  if (/invalid login credentials|invalid (email|password)|incorrect password|user not found/.test(normalized)) {
     return 'Invalid email or password.'
+  }
+  if (/email not confirmed|confirm your email/.test(normalized)) {
+    return 'Confirm your email address before signing in. Check your inbox for the verification link.'
   }
   if (/already registered|already exists|email.*already/.test(normalized)) {
     return 'An account with this email already exists. Sign in instead.'
+  }
+  if (/rate limit|too many requests/.test(normalized)) {
+    return 'Too many attempts. Please wait a minute and try again.'
+  }
+  if (/failed to fetch|networkerror|network request failed/.test(normalized)) {
+    return 'Unable to reach the authentication service. Check your connection and try again.'
   }
   return message || fallback
 }
@@ -51,16 +65,24 @@ export const supabaseAuth: AuthAdapter = {
   async signUp(email, password, name) {
     if (!supabase) throw new Error('Supabase is not configured.')
     const { data, error } = await supabase.auth.signUp({
-      email,
+      email: email.trim(),
       password,
-      options: { data: { full_name: name } },
+      options: {
+        data: { full_name: name.trim() },
+        ...(typeof window !== 'undefined'
+          ? { emailRedirectTo: `${window.location.origin}/auth?mode=login` }
+          : {}),
+      },
     })
     if (error) throw error
+    if (!data.session && Array.isArray(data.user?.identities) && data.user.identities.length === 0) {
+      throw new Error('An account with this email already exists. Sign in instead.')
+    }
     return data.session
   },
   async signIn(email, password) {
     if (!supabase) throw new Error('Supabase is not configured.')
-    const { data, error } = await supabase.auth.signInWithPassword({ email, password })
+    const { data, error } = await supabase.auth.signInWithPassword({ email: email.trim(), password })
     if (error) throw error
     if (!data.session) throw new Error('Confirm your email address before signing in.')
     return data.session
